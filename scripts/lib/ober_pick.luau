@@ -436,6 +436,8 @@ export type Choice = {
     start_ok: boolean,
     -- goals whose route came back empty from a start not yet proven
     start_empty: { Place },
+    -- goals planned again from another start after an empty route
+    retried: { [string]: boolean },
     o: Options,
     round: number,
     list: { Place },
@@ -452,7 +454,7 @@ export type Choice = {
 local function choice(what: string, from: Point, o: Options): Choice
     local starts = start_nodes(from)
     return { what = what, from = from, start = starts[1], starts = starts, start_i = 1, start_ok = false,
-        start_empty = {}, o = o, round = 0, list = {}, next_i = 1, probes = {}, best = nil, best_len = 0,
+        start_empty = {}, retried = {}, o = o, round = 0, list = {}, next_i = 1, probes = {}, best = nil, best_len = 0,
         fallback = nil, result = nil, length = nil, done = false }
 end
 
@@ -528,10 +530,11 @@ local function judge(c: Choice, pr: Probe): boolean
 end
 
 -- Two empty routes in a row from a start not yet proven: the next start, with those goals and the ones in flight
--- planned again. Without one left the empties stay unmarked, as the start may have been the cause.
+-- planned again. A goal empty from a second start is its own fault (seen: the same two goals empty from four
+-- starts while the next goal fit at once). Without a start left the empties stay unmarked.
 local START_EMPTY_MAX = 2
 local function empty_route(c: Choice, p: Place)
-    if c.start_ok then
+    if c.start_ok or c.retried[key(p)] then
         dead[key(p)] = true
         return
     end
@@ -540,6 +543,9 @@ local function empty_route(c: Choice, p: Place)
         return
     end
     local again = c.start_empty
+    for _, q in again do
+        c.retried[key(q)] = true
+    end
     for _, pr in c.probes do
         if pr.id ~= nil then
             sim_delete(pr.id :: number)

@@ -2,7 +2,7 @@
 
 # Ober Driver
 
-**v0.1.0, in development.** A ride-hailing job on the phone: start a shift in the Ober app and drive fares in almost
+**v0.1.1, in development.** A ride-hailing job on the phone: start a shift in the Ober app and drive fares in almost
 any vehicle.
 
 This started as a revival of the old taxi job. A ride-hailing app suits today better, so it became Ober.
