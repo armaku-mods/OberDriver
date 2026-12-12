@@ -45,7 +45,8 @@ A shift ends after 20 s out of the car, on a mission start, a character switch o
 - **VISE with the Ober additions** (phone app screens, text labels, mission route, save data, pay, a guard against a
   crash on save load), from [armaku-mods/VISE](https://github.com/armaku-mods/VISE/releases/latest). It is VISE
   0.4.0 plus these additions, so other VISE mods keep working. The additions go to VISE as pull requests; until they are merged, a
-  VISE update from elsewhere removes them and Ober stops working.
+  VISE update from elsewhere removes them and Ober stops working. Use 0.4.0-ober.3 or newer: with older ones the Ober
+  app does not show up while the phone has one notification or none.
 - Game build 1.0.2.1.
 - Tested on Windows only.
 
@@ -55,7 +56,7 @@ A shift ends after 20 s out of the car, on a mission start, a character switch o
 2. Copy this repository's `scripts` folder over VISE's `scripts` folder.
 
 VISE loads at most 8 scripts by default. With other VISE mods installed the Ober app may not show up; raise the
-limit in `vise.ini`:
+limit in `vise.ini` (a fresh VISE 0.4.0-ober.3 install already has it, an update keeps your old `vise.ini`):
 
 ```ini
 [luau]
