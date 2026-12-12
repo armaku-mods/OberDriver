@@ -4,7 +4,8 @@
 -- parsed at load: a loop over all points runs past VISE's execution budget of one run.
 
 export type Point = { x: number, y: number, z: number }
-export type Drop = { home: boolean, x: number, y: number, z: number, heading: number, door: Point, name: string,
+-- `mailbox`: a house whose map data has only its mailbox, given as `door`.
+export type Drop = { home: boolean, mailbox: boolean, x: number, y: number, z: number, heading: number, door: Point, name: string,
     area: number, label: number }
 
 local data = require("ober_drops_all") :: { count: number, homes: number, areas: { number },
@@ -19,9 +20,10 @@ M.homes = data.homes
 vise.log(string.format("ober: %d drop points (%d houses, %d places)", M.count, M.homes, M.count - M.homes))
 
 local function drop_of(r: { any }): Drop
-    local home = r[1] == 1
+    local home = r[1] ~= 0
     return {
         home = home,
+        mailbox = r[1] == 2,
         x = r[2] / 10,
         y = r[3] / 10,
         z = r[4] / 10,

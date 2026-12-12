@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.1.3
+
+Fixes
+- Fares at a house with only a mailbox walk off, also where the mailbox stands back from the street; before, they
+  vanished at it or got stuck walking to it.
+- Pickups: the shortest drive wins, so a fare close by behind a detour comes before one farther out.
+- Bikes: a fare holding the seat for 2 seconds counts as seated.
+
 ## 0.1.2
 
 Improvements

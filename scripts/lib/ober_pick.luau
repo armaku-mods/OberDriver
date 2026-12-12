@@ -273,10 +273,10 @@ local PICKUPS_PER_ROUND = 8
 -- False while no outfit donor is held: no pickups at houses (nobody there to copy an outfit from).
 local with_homes = true
 
--- Many houses have their door in the building model, so the map data gives the mailbox at the kerb as the door.
--- For those the door is a point in the yard instead: YARD_STEP metres from the kerb, square to the road (the stop's
--- heading), on the mailbox's side; nil when the side is unclear.
-local MAILBOX_NEAR, YARD_STEP, YARD_SIDE_MIN = 5, 12, 0.3
+-- Many houses have their door in the building model, so the map data gives only the mailbox at the kerb. For those
+-- the door is a point in the yard instead: YARD_STEP metres from the kerb, square to the road (the stop's heading),
+-- on the mailbox's side; nil when the side is unclear.
+local YARD_STEP, YARD_SIDE_MIN = 12, 0.3
 local function yard_door(d: Drops.Drop): Point?
     local h = math.rad(d.heading)
     local sx, sy = math.cos(h), math.sin(h)
@@ -289,7 +289,7 @@ local function yard_door(d: Drops.Drop): Point?
 end
 
 local function door_of(d: Drops.Drop): Point
-    if d.home and distance(d, d.door) < MAILBOX_NEAR then
+    if d.mailbox then
         return yard_door(d) or d.door
     end
     return d.door
@@ -304,9 +304,8 @@ local function drop_candidates(from: Point, lo: number, hi: number, count: numbe
     end)
     local out: { Place } = {}
     for _, d in drops do
-        local mailbox = d.home and distance(d, d.door) < MAILBOX_NEAR
         table.insert(out, { name = d.name, x = d.x, y = d.y, z = d.z, front = door_of(d),
-            door = if d.home and not mailbox then d.door else nil, home = d.home, area = d.area, label = d.label })
+            door = if d.home and not d.mailbox then d.door else nil, home = d.home, area = d.area, label = d.label })
     end
     return out, total
 end
@@ -431,7 +430,8 @@ export type Options = {
     refill: (number) -> { Place },
     -- the longest route that fits, per round (else `hi` for all)
     hi_of: ((number) -> number)?,
-    -- a route that does not fit but was found wins over the next round (a near pickup over a wider search)
+    -- a route that does not fit but was found wins over the next round (a near pickup over a wider search), unless
+    -- the next round's routes are all shorter than it (`hi_of`)
     best_first: boolean,
     -- when no start plans a route: the unchecked pick, or none (a pickup is searched again from the cab's next spot)
     blind_pick: boolean,
@@ -507,7 +507,8 @@ function M.pickup_choice(from: Point, homes: boolean): Choice
     if not homes then
         log("no outfit donor yet: pickups at places only")
     end
-    return choice("pickup", from, { lo = 0, hi = math.huge, wish = 500, ratio_max = 2.5, end_max = 150,
+    -- the player drives a pickup's route, so its length alone counts, not how far it strays from the straight line
+    return choice("pickup", from, { lo = 0, hi = math.huge, wish = 500, ratio_max = math.huge, end_max = 150,
         rounds = #PICKUP_ROUNDS, blind_pick = false, best_first = true, refill = function(round: number): { Place }
             return pickups(from, PICKUPS_PER_ROUND, round)
         end, hi_of = function(round: number): number
@@ -607,7 +608,9 @@ function M.choose_tick(c: Choice, dt: number)
         return
     end
     if c.next_i > #c.list and #c.probes == 0 then
-        if c.round >= c.o.rounds or (c.o.best_first and c.best ~= nil) then
+        local hi_of = c.o.hi_of
+        if c.round >= c.o.rounds or (c.o.best_first and c.best ~= nil
+            and (hi_of == nil or c.best_len <= (hi_of :: (number) -> number)(c.round + 1))) then
             if c.best ~= nil then
                 finish(c, c.best, c.best_len, string.format("closest route %.1f km", c.best_len / 1000))
             else

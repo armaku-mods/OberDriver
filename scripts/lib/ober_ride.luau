@@ -120,6 +120,7 @@ type Job = {
     closest: number,
     stuck: number,
     beside: number?,
+    on_seat: number?,
     side: string?,
     around: number?,
     seat: number?,
@@ -690,6 +691,8 @@ end
 local STUCK_SECONDS, STUCK_RANGE = 4, 2.5
 -- At the car this long and still not sitting: that seat has no way in from there (a van's rear bench).
 local BESIDE_SECONDS = 5
+-- In the vehicle and holding a seat this long without the game ever calling it sitting (seen on a bike): seated.
+local ON_SEAT_SECONDS = 2
 -- A seat across the cab from the fare: they walk around the front first.
 local SEAT_SIDE = { [0] = "right", [1] = "left", [2] = "right" }
 
@@ -726,6 +729,7 @@ local function enter(j: Job, fare: string, cab: string, seat: number?)
     j.closest = math.huge
     j.stuck = 0
     j.beside = 0
+    j.on_seat = 0
     j.timer = 0
     log(string.format("enter task, seat %d (%d more to try)", seat, #seats))
 end
@@ -966,7 +970,21 @@ local function step(j: Job, dt: number)
     if j.phase == "board" then
         local fare = j.fare :: string
         local oks, seated = call("PED::IS_PED_SITTING_IN_VEHICLE", "h,h->b", fare, cab)
-        if oks and seated then
+        seated = oks and seated == true
+        if not seated then
+            local okv, inside = call("PED::IS_PED_IN_VEHICLE", "h,h,b->b", fare, cab, false)
+            local holds = false
+            for s = 0, 3 do
+                local okp, who = call("VEHICLE::GET_PED_IN_VEHICLE_SEAT", "h,i32->h", cab, s)
+                holds = holds or (okp and who == fare)
+            end
+            j.on_seat = if okv and inside and holds then (j.on_seat or 0) + dt else 0
+            if (j.on_seat :: number) > ON_SEAT_SECONDS then
+                log(string.format("fare in a seat for %.0f s, never reported sitting: seated", j.on_seat :: number))
+                seated = true
+            end
+        end
+        if seated then
             local seats = {}
             for s = -1, 3 do
                 local okp, who = call("VEHICLE::GET_PED_IN_VEHICLE_SEAT", "h,i32->h", cab, s)
