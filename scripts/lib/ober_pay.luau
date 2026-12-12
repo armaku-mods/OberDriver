@@ -69,17 +69,28 @@ function M.finish(cab: string, route_m: number): (number, number)
 end
 
 -- The pay goes to the bank account (the shared account the pay app's income notice stands for).
-local BANK = 0x545AA73A
+local BANK, WALLET = 0x545AA73A, 0x96F2DE61
 
--- Books `amount` to the player's money; false when VISE lacks VISE::_ADD_CASH or the account is not found.
-function M.credit(amount: number): boolean
-    local ok, balance = call("VISE::_ADD_CASH", "u32,i64->i64", BANK, math.floor(amount + 0.5))
-    if not ok or type(balance) ~= "number" or balance < 0 then
-        log("pay not booked: " .. tostring(if ok then balance else "no VISE::_ADD_CASH"))
-        return false
+-- Books `amount` to the player's BuckMe account; before the story opens it (no account item: -1) as cash in hand.
+-- False when VISE lacks VISE::_ADD_CASH or neither is found; second, whether it went to the cash in hand.
+function M.credit(amount: number): (boolean, boolean)
+    local n = math.floor(amount + 0.5)
+    local ok, balance = call("VISE::_ADD_CASH", "u32,i64->i64", BANK, n)
+    if not ok then
+        log("pay not booked: no VISE::_ADD_CASH")
+        return false, false
     end
-    log(string.format("pay booked: %d, bank %d", math.floor(amount + 0.5), balance))
-    return true
+    if type(balance) == "number" and balance >= 0 then
+        log(string.format("pay booked: %d, bank %d", n, balance))
+        return true, false
+    end
+    local okw, cash = call("VISE::_ADD_CASH", "u32,i64->i64", WALLET, n)
+    if okw and type(cash) == "number" and cash >= 0 then
+        log(string.format("pay booked: %d, paid in cash (no BuckMe account), cash %d", n, cash))
+        return true, true
+    end
+    log(string.format("pay not booked: bank %s, cash %s", tostring(balance), tostring(if okw then cash else "?")))
+    return false, false
 end
 
 return M

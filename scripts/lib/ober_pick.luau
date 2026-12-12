@@ -8,9 +8,10 @@ local Drops = require("ober_drops")
 
 export type Point = { x: number, y: number, z: number }
 -- `front`: for a pickup at a place, the place itself (the kerb point is x, y, z); for a drop point its door.
--- `name` is for the log only.
-export type Place = { name: string, x: number, y: number, z: number, front: Point?, home: boolean?, area: number?,
-    label: number? }
+-- `door`: a house's door as the map data gives it, nil when that is only its mailbox (then `front` is a yard
+-- point, a guess). `name` is for the log only.
+export type Place = { name: string, x: number, y: number, z: number, front: Point?, door: Point?, home: boolean?,
+    area: number?, label: number? }
 
 local M = {}
 
@@ -30,6 +31,9 @@ local NODE_FLAGS = 1
 local RECENT_KEY = "ober_recent"
 local RECENT_MAX = 15
 local RECENT_RADIUS = 250
+-- A pickup only keeps off the same corner of the last few: with the destinations' 250 m, a town the player drives
+-- in for a while ran out of pickups (1 of 99 drop points within 800 m left) and the next fare waited 3 km out.
+local PICKUP_RECENT_RADIUS, PICKUP_RECENT_COUNT = 60, 5
 local AWAY_FROM_PICKUP = 400
 local DROP_END_MAX = 50
 -- Road distance over straight distance in towns is mostly 1.2-1.5.
@@ -58,29 +62,28 @@ function M.road_node(p: Point): Point?
     return closest_node(p)
 end
 
--- Where routes start: the node closest to `from`, then the closest nodes to points around it, nearest first.
--- A node on a car park or a private link plans only empty routes (all 6 and all 17 from two such starts, none from
--- others), so a choice moves on to the next start.
-local START_RING, START_DIRS, START_APART = 40, 8, 10
-local function start_nodes(from: Point): { Point }
-    local out: { Point } = {}
-    local function add(q: Point?)
-        if q == nil then
+-- Where routes start: the node closest to `from`, then the closest nodes to points on a ring around it, nearest
+-- first. A node on a car park or a private link plans only empty routes (all 6 and all 17 from two such starts, none
+-- from others), so a choice moves on to the next start, and to a wider ring once a ring is used up (on a mountain
+-- every ring point can snap to the one node there).
+local START_RINGS, START_DIRS, START_APART = { 40, 120, 300 }, 8, 10
+local function add_start(out: { Point }, q: Point?)
+    if q == nil then
+        return
+    end
+    for _, o in out do
+        if distance(o, q) < START_APART then
             return
         end
-        for _, o in out do
-            if distance(o, q) < START_APART then
-                return
-            end
-        end
-        table.insert(out, q)
     end
-    add(closest_node(from))
+    table.insert(out, q)
+end
+
+local function ring_starts(out: { Point }, from: Point, radius: number)
     local ring: { Point } = {}
     for i = 0, START_DIRS - 1 do
         local a = i / START_DIRS * 2 * math.pi
-        local q = closest_node({ x = from.x + START_RING * math.cos(a), y = from.y + START_RING * math.sin(a),
-            z = from.z })
+        local q = closest_node({ x = from.x + radius * math.cos(a), y = from.y + radius * math.sin(a), z = from.z })
         if q ~= nil then
             table.insert(ring, q)
         end
@@ -89,8 +92,14 @@ local function start_nodes(from: Point): { Point }
         return distance(a, from) < distance(b, from)
     end)
     for _, q in ring do
-        add(q)
+        add_start(out, q)
     end
+end
+
+local function start_nodes(from: Point): { Point }
+    local out: { Point } = {}
+    add_start(out, closest_node(from))
+    ring_starts(out, from, START_RINGS[1])
     if #out == 0 then
         table.insert(out, from)
     end
@@ -98,13 +107,11 @@ local function start_nodes(from: Point): { Point }
 end
 
 local SPOT_FAR, SPOT_RISE = 25, 2
--- Pickups at a place: this share of fares waits up to FRONT_STEP metres from the kerb toward it.
-local FRONT_SHARE, FRONT_STEP = 0.6, 15
 -- GET_SAFE_COORD_FOR_PED flags: only pavement 1, not interior 4, not water 8.
 local PAVEMENT_FLAGS = 1 + 4 + 8
 local WALKABLE_FLAGS = 4 + 8
 -- No pavement (a country road): a walkable spot this far beyond the kerb toward the entrance, off the road.
-local OFF_ROAD_STEP, OFF_ROAD_FAR, OFF_ROAD_MIN = 8, 10, 2
+local OFF_ROAD_STEP, OFF_ROAD_FAR, OFF_ROAD_MIN = 5, 6, 1
 
 local function safe_coord(aim: Point, flags: number): Point?
     local out = buffer.create(16)
@@ -144,11 +151,11 @@ local function toward(from: Point, to: Point, step: number): Point
     return { x = from.x + (to.x - from.x) * k, y = from.y + (to.y - from.y) * k, z = from.z }
 end
 
--- Where the fare waits: the pavement beside the kerb point, or now and then a few steps toward the place (before
--- the shop), near it and at its height (not under or over a bridge). Without pavement (country roads), a walkable
--- spot past the kerb toward the entrance. Nil: the fare would wait on the road. Only the `last` try logs, and it
--- takes a point a few steps toward the entrance when the game finds no spot at all (a lot round a shop).
-local LAST_STEP = 4
+-- Where the fare waits, at the street: the pavement beside the kerb point, near it and at its height (not under or
+-- over a bridge); without pavement (country roads) a walkable spot just past the kerb toward the entrance. Never
+-- further toward the place: a yard or a lot may be fenced (a fare stood behind a substation's fence and on a yard
+-- fence). The caller checks a walk from the kerb to it and takes the walk's last point. Nil: none at the street.
+-- Only the `last` try logs.
 function M.fare_spot(p: Place, last: boolean): Point?
     local function note(text: string)
         if last then
@@ -157,16 +164,13 @@ function M.fare_spot(p: Place, last: boolean): Point?
     end
     local front = p.front
     local aim: Point = { x = p.x, y = p.y, z = p.z }
-    if front ~= nil and math.random() < FRONT_SHARE then
-        aim = toward(p, front :: Point, math.min(FRONT_STEP, distance(p, front :: Point) * 0.6))
-    end
     local c = safe_coord(aim, PAVEMENT_FLAGS)
     if c ~= nil then
         local q = c :: Point
         -- at the stop's height or at the entrance's (a shop a few steps up from the road)
         local level = math.abs(q.z - p.z) <= SPOT_RISE or (front ~= nil and math.abs(q.z - (front :: Point).z) <= SPOT_RISE)
         local road = on_road(q)
-        if distance(q, aim) <= SPOT_FAR and distance(q, p) <= SPOT_FAR + FRONT_STEP and level and not road then
+        if distance(q, p) <= SPOT_FAR and level and not road then
             return q
         end
         note(string.format("pavement %.1f %.1f %.1f %s", q.x, q.y, q.z,
@@ -194,13 +198,7 @@ function M.fare_spot(p: Place, last: boolean): Point?
     else
         note("no pavement and no walkable spot toward the entrance")
     end
-    if not last then
-        return nil
-    end
-    local q = toward(p, f, math.min(LAST_STEP, distance(p, f) * 0.5))
-    log(string.format("the fare waits %.1f m toward the entrance at %.1f %.1f %.1f (no spot found)", distance(p, q),
-        q.x, q.y, q.z))
-    return q
+    return nil
 end
 
 -- The last pickups and destinations, kept across game starts, so the same corners do not come back soon.
@@ -251,23 +249,27 @@ function M.remember_dest(p: Point)
     remember(recent.dests, p)
 end
 
-local function is_recent(list: { Point }, p: Point): boolean
-    for _, q in list do
-        if distance(p, q) < RECENT_RADIUS then
+local function is_recent(list: { Point }, p: Point, radius: number, count: number): boolean
+    for i = 1, math.min(count, #list) do
+        if distance(p, list[i]) < radius then
             return true
         end
     end
     return false
 end
 
--- Pickup search rounds, nearest first, the last one wide.
-type Round = { min: number, max: number }
+-- Pickup search rounds, nearest first: the near rounds cover a town, the wide ones only serve a cab where nothing
+-- near is reachable (a mountain).
+-- `route`: the longest route that fits the round.
+type Round = { min: number, max: number, route: number }
 local PICKUP_ROUNDS: { Round } = {
-    { min = 250, max = 1000 },
-    { min = 250, max = 2000 },
-    { min = 500, max = 3500 },
-    { min = 500, max = 5000 },
+    { min = 200, max = 800, route = 1200 },
+    { min = 200, max = 1200, route = 1800 },
+    { min = 200, max = 1600, route = 2400 },
+    { min = 300, max = 3000, route = 4500 },
+    { min = 300, max = 5000, route = 7500 },
 }
+local PICKUPS_PER_ROUND = 8
 -- False while no outfit donor is held: no pickups at houses (nobody there to copy an outfit from).
 local with_homes = true
 
@@ -295,15 +297,16 @@ end
 
 -- Drop points (houses and places of the map data, at the kerb of a mainland road) in a ring, not recent, as places
 -- of the pick; `away` keeps them off a point (the pickup).
-local function drop_candidates(from: Point, lo: number, hi: number, count: number, list: { Point }, away: Point?,
-    place_weight: number, home_weight: number?): ({ Place }, number)
+local function drop_candidates(from: Point, lo: number, hi: number, count: number, list: { Point }, radius: number,
+    last: number, away: Point?, place_weight: number, home_weight: number?): ({ Place }, number)
     local drops, total = Drops.sample(from, lo, hi, count, home_weight or 1, place_weight, function(d: Drops.Drop): boolean
-        return not is_recent(list, d) and (away == nil or distance(d, away :: Point) > AWAY_FROM_PICKUP)
+        return not is_recent(list, d, radius, last) and (away == nil or distance(d, away :: Point) > AWAY_FROM_PICKUP)
     end)
     local out: { Place } = {}
     for _, d in drops do
-        table.insert(out, { name = d.name, x = d.x, y = d.y, z = d.z, front = door_of(d), home = d.home, area = d.area,
-            label = d.label })
+        local mailbox = d.home and distance(d, d.door) < MAILBOX_NEAR
+        table.insert(out, { name = d.name, x = d.x, y = d.y, z = d.z, front = door_of(d),
+            door = if d.home and not mailbox then d.door else nil, home = d.home, area = d.area, label = d.label })
     end
     return out, total
 end
@@ -311,7 +314,8 @@ end
 -- Pickup candidates of one round: places weigh more (walkers there, whose outfit a spawned fare takes).
 local function pickups(from: Point, count: number, round: number): { Place }
     local r = PICKUP_ROUNDS[round]
-    local out, total = drop_candidates(from, r.min, r.max, count, recent.pickups, nil, 3, if with_homes then 1 else 0)
+    local out, total = drop_candidates(from, r.min, r.max, count, recent.pickups, PICKUP_RECENT_RADIUS,
+        PICKUP_RECENT_COUNT, nil, 3, if with_homes then 1 else 0)
     log(string.format("pickup search (%d-%d m): %d of %d", r.min, r.max, #out, total))
     return out
 end
@@ -320,7 +324,8 @@ end
 -- not near the pickup or a recent destination.
 local function destinations(from: Point, wish: number, pickup: Point?, count: number, skip: { [string]: boolean }):
     { Place }
-    local fit, total = drop_candidates(from, wish / DETOUR_MAX, wish / DETOUR_MIN, count * 2, recent.dests, pickup, 1)
+    local fit, total = drop_candidates(from, wish / DETOUR_MAX, wish / DETOUR_MIN, count * 2, recent.dests,
+        RECENT_RADIUS, RECENT_MAX, pickup, 1)
     local out: { Place } = {}
     for _, p in fit do
         local key = string.format("%d,%d", math.floor(p.x), math.floor(p.y))
@@ -424,6 +429,12 @@ export type Options = {
     end_max: number,
     rounds: number,
     refill: (number) -> { Place },
+    -- the longest route that fits, per round (else `hi` for all)
+    hi_of: ((number) -> number)?,
+    -- a route that does not fit but was found wins over the next round (a near pickup over a wider search)
+    best_first: boolean,
+    -- when no start plans a route: the unchecked pick, or none (a pickup is searched again from the cab's next spot)
+    blind_pick: boolean,
 }
 
 export type Choice = {
@@ -432,6 +443,7 @@ export type Choice = {
     start: Point,
     starts: { Point },
     start_i: number,
+    ring_i: number,
     -- a route from this start has loaded with points: empty ones are the goal's fault from then on
     start_ok: boolean,
     -- goals whose route came back empty from a start not yet proven
@@ -445,7 +457,8 @@ export type Choice = {
     probes: { Probe },
     best: Place?,
     best_len: number,
-    fallback: Place?,
+    -- every candidate in the order drawn: the unchecked pick when no route fits is the first not dead
+    seen: { Place },
     result: Place?,
     length: number?,
     done: boolean,
@@ -453,9 +466,20 @@ export type Choice = {
 
 local function choice(what: string, from: Point, o: Options): Choice
     local starts = start_nodes(from)
-    return { what = what, from = from, start = starts[1], starts = starts, start_i = 1, start_ok = false,
+    return { what = what, from = from, start = starts[1], starts = starts, start_i = 1, ring_i = 1, start_ok = false,
         start_empty = {}, retried = {}, o = o, round = 0, list = {}, next_i = 1, probes = {}, best = nil, best_len = 0,
-        fallback = nil, result = nil, length = nil, done = false }
+        seen = {}, result = nil, length = nil, done = false }
+end
+
+-- A goal whose route came back empty from a proven start (or from two starts) is not reachable: never the unchecked
+-- pick.
+local function fallback(c: Choice): Place?
+    for _, p in c.seen do
+        if not dead[key(p)] then
+            return p
+        end
+    end
+    return nil
 end
 
 local function finish(c: Choice, p: Place?, len: number?, why: string)
@@ -476,15 +500,18 @@ function M.cancel(c: Choice?)
 end
 
 -- The pickup: the first candidate, nearest rounds first, whose route ends at it without a long detour (a highway
--- or the far side of water); none only when no drop point lies within 5 km.
+-- or the far side of water); none when no drop point lies within 5 km or no start around the cab plans a route (an
+-- unchecked pickup may have no walk for the fare at all).
 function M.pickup_choice(from: Point, homes: boolean): Choice
     with_homes = homes
     if not homes then
         log("no outfit donor yet: pickups at places only")
     end
-    return choice("pickup", from, { lo = 0, hi = math.huge, wish = 700, ratio_max = 2.5, end_max = 150,
-        rounds = #PICKUP_ROUNDS, refill = function(round: number): { Place }
-            return pickups(from, 6, round)
+    return choice("pickup", from, { lo = 0, hi = math.huge, wish = 500, ratio_max = 2.5, end_max = 150,
+        rounds = #PICKUP_ROUNDS, blind_pick = false, best_first = true, refill = function(round: number): { Place }
+            return pickups(from, PICKUPS_PER_ROUND, round)
+        end, hi_of = function(round: number): number
+            return PICKUP_ROUNDS[round].route
         end })
 end
 
@@ -492,7 +519,7 @@ end
 function M.destination_choice(from: Point, wish: number, pickup: Point?, lo: number, hi: number): Choice
     local skip: { [string]: boolean } = {}
     return choice("destination", from, { lo = lo, hi = hi, wish = wish, ratio_max = 2.2, end_max = 250, rounds = 3,
-        refill = function(_round: number): { Place }
+        blind_pick = true, best_first = false, refill = function(_round: number): { Place }
             return destinations(from, wish, pickup, 8, skip)
         end })
 end
@@ -531,16 +558,26 @@ end
 
 -- Two empty routes in a row from a start not yet proven: the next start, with those goals and the ones in flight
 -- planned again. A goal empty from a second start is its own fault (seen: the same two goals empty from four
--- starts while the next goal fit at once). Without a start left the empties stay unmarked.
-local START_EMPTY_MAX = 2
-local function empty_route(c: Choice, p: Place)
+-- starts while the next goal fit at once). A used-up ring brings the next, wider one; true once the last start
+-- planned START_GIVE_UP empties in a row (the empties stay unmarked: the start is to blame, not they).
+local START_EMPTY_MAX, START_GIVE_UP = 2, 4
+local function empty_route(c: Choice, p: Place): boolean
     if c.start_ok or c.retried[key(p)] then
         dead[key(p)] = true
-        return
+        return false
     end
     table.insert(c.start_empty, p)
-    if #c.start_empty < START_EMPTY_MAX or c.start_i >= #c.starts then
-        return
+    if #c.start_empty < START_EMPTY_MAX then
+        return false
+    end
+    while c.start_i >= #c.starts and c.ring_i < #START_RINGS do
+        c.ring_i += 1
+        local had = #c.starts
+        ring_starts(c.starts, c.from, START_RINGS[c.ring_i])
+        log(string.format("  starts used up: ring of %d m adds %d", START_RINGS[c.ring_i], #c.starts - had))
+    end
+    if c.start_i >= #c.starts then
+        return #c.start_empty >= START_GIVE_UP
     end
     local again = c.start_empty
     for _, q in again do
@@ -561,6 +598,7 @@ local function empty_route(c: Choice, p: Place)
     log(string.format("  start %.1f %.1f %.1f plans only empty routes: next start %.1f %.1f %.1f (%.0f m away)",
         c.start.x, c.start.y, c.start.z, s.x, s.y, s.z, distance(s, c.from)))
     c.start = s
+    return false
 end
 
 -- One tick of a choice: up to BATCH routes are planned at a time, and judged in the list's order.
@@ -569,23 +607,26 @@ function M.choose_tick(c: Choice, dt: number)
         return
     end
     if c.next_i > #c.list and #c.probes == 0 then
-        if c.round >= c.o.rounds then
+        if c.round >= c.o.rounds or (c.o.best_first and c.best ~= nil) then
             if c.best ~= nil then
                 finish(c, c.best, c.best_len, string.format("closest route %.1f km", c.best_len / 1000))
             else
-                finish(c, c.fallback, nil, "no route fits, unchecked")
+                finish(c, fallback(c), nil, "no route fits, unchecked")
             end
             return
         end
         c.round += 1
         c.list, c.next_i = c.o.refill(c.round), 1
-        if c.fallback == nil then
-            c.fallback = c.list[1]
+        if c.o.hi_of ~= nil then
+            c.o.hi = (c.o.hi_of :: (number) -> number)(c.round)
+        end
+        for _, p in c.list do
+            table.insert(c.seen, p)
         end
         return
     end
     if not sim_works and sim_misses >= SIM_GIVE_UP then
-        local p = c.list[c.next_i] or c.fallback
+        local p = c.list[c.next_i] or fallback(c)
         finish(c, p, nil, "route planner off this session")
         return
     end
@@ -645,8 +686,10 @@ function M.choose_tick(c: Choice, dt: number)
             finish(c, pr.p, if pr.len > 0 then pr.len else nil, "route fits")
             return
         end
-        if pr.state == "ok" and pr.len <= 0 then
-            empty_route(c, pr.p)
+        if pr.state == "ok" and pr.len <= 0 and empty_route(c, pr.p) then
+            finish(c, if c.o.blind_pick then fallback(c) else nil, nil,
+                if c.o.blind_pick then "no start plans a route, unchecked" else "no start plans a route")
+            return
         end
     end
 end

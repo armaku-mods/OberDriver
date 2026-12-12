@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.1.2
+
+Improvements
+- Pickups close by: within 800 m first, 1.6 km at most in town.
+- No waiting: the destination is chosen while you drive to the fare, the next pickup while you drive the fare;
+  its route follows right after the drop-off.
+- Fares wait where the game finds a walk to the street; fares at a house may come out of its door.
+- Fares wait facing the street.
+- Paid in cash before the story opens your BuckMe account.
+
+Fixes
+- Pickup and drop-off stops no longer lie in crossings.
+- No more destinations or pickups without a road to them, and no long route search on a mountain.
+- Fares find doors up stairs and round fences.
+- Fares no longer vanish at a mailbox.
+- Bikes: the fare mounts from their own side instead of walking round the bike.
+- After a crash the fare waits until you are back on.
+
 ## 0.1.1
 
 - Faster destination and pickup choice: a place the route planner cannot reach no longer makes the search try

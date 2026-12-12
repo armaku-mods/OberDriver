@@ -5,6 +5,7 @@
 local H = require("vise_helpers")
 local U = require("ober_util")
 local Walk = require("ober_walk")
+local Nav = require("ober_nav")
 local call, log, distance, position, exists, handle_buffer = U.call, U.log, U.distance, U.position, U.exists,
     U.handle_buffer
 
@@ -61,7 +62,11 @@ local DOOR_FAR, DOOR_RISE = 80, 4
 -- Out of sight while walking to the door: gone in.
 local SIGHT = 150
 type Leaving = { ped: string, cab: string?, t: number, wandering: boolean, out_at: number?, door: Point?,
-    walking: boolean, to: Point?, retried: boolean }
+    walking: boolean, to: Point?, retried: boolean, asking: boolean, ask: number?, ask_t: number, missed: string? }
+-- A door up a flight of stairs has no walkable spot beside it at its height: the game's foot path search is asked
+-- for the way there, and its last point (on the nav mesh, at the door) is the goal when it lies this near the door.
+-- Sent to the door frame itself, the fare stood still and then ran into the side of the stairs.
+local PATH_END_NEAR, PATH_END_RISE, PATH_LONGEST, ASK_SECONDS = 4, 3, 120, 8
 local leaving: { Leaving } = {}
 
 local function let_go(ped: string)
@@ -87,7 +92,7 @@ function M.release(fare: string, cab: string?, door: Point?)
         end
     end
     table.insert(leaving, { ped = fare, cab = cab, t = 0, wandering = false, out_at = nil, door = door,
-        walking = false, retried = false })
+        walking = false, retried = false, asking = false, ask_t = 0 })
 end
 
 local function wander(e: Leaving)
@@ -96,25 +101,86 @@ local function wander(e: Leaving)
     call("PED::SET_PED_KEEP_TASK", "h,b->", e.ped, true)
 end
 
+-- To the door itself (no spot beside it, no walk found to it): near and level, else off down the street.
+local function to_door_itself(e: Leaving, fp: Point, d: Point, why: string)
+    local far = distance(fp, d)
+    if far <= DOOR_FAR and math.abs(fp.z - d.z) <= DOOR_RISE and Walk.start(e.ped, d, 0.5) then
+        e.walking = true
+        e.to = d
+        log(string.format("fare walks to the door, %.0f m (the door itself; %s)", far, why))
+        return
+    end
+    log(string.format("door %.0f m away, %.1f m up: the fare walks off", far, d.z - fp.z))
+    wander(e)
+end
+
 -- Out of the cab: to the door when it is near and level, else off down the street.
 local function walk_off(e: Leaving)
     local fp = position(e.ped)
     local door = e.door
-    if door ~= nil and fp ~= nil then
-        local d = door :: Point
-        local spot, missed = Walk.door_spot(d, fp)
-        local to = spot or d
-        local far = distance(fp, to)
-        if far <= DOOR_FAR and math.abs(fp.z - to.z) <= DOOR_RISE and Walk.start(e.ped, to, 0.5) then
-            e.walking = true
-            e.to = to
-            log(string.format("fare walks to the door, %.0f m (%s)", far, if spot == nil
-                then "the door itself; spot search: " .. missed else "outside it"))
-            return
-        end
-        log(string.format("door %.0f m away, %.1f m up: the fare walks off", far, to.z - fp.z))
+    if door == nil or fp == nil then
+        wander(e)
+        return
     end
+    local d = door :: Point
+    local spot, missed = Walk.door_spot(d, fp)
+    if spot == nil then
+        e.asking = true
+        e.ask_t = 0
+        e.missed = missed
+        return
+    end
+    local to = spot :: Point
+    local far = distance(fp, to)
+    if far <= DOOR_FAR and math.abs(fp.z - to.z) <= DOOR_RISE and Walk.start(e.ped, to, 0.5) then
+        e.walking = true
+        e.to = to
+        log(string.format("fare walks to the door, %.0f m (outside it)", far))
+        return
+    end
+    log(string.format("door %.0f m away, %.1f m up: the fare walks off", far, to.z - fp.z))
     wander(e)
+end
+
+-- The foot path search for a door with no spot beside it; true while it still runs.
+local function ask_door(e: Leaving, dt: number): boolean
+    local fp = position(e.ped)
+    local d = e.door :: Point
+    if fp == nil then
+        return true
+    end
+    e.ask_t += dt
+    if e.ask == nil then
+        if e.ask_t > ASK_SECONDS then
+            e.asking = false
+            to_door_itself(e, fp, d, "no foot path search; spot search: " .. tostring(e.missed))
+            return false
+        end
+        e.ask = Nav.ask(fp, d)
+        return true
+    end
+    local state, walk = Nav.read(e.ask :: number)
+    if state == "pending" then
+        return true
+    end
+    e.ask = nil
+    e.asking = false
+    if state == "found" and walk ~= nil then
+        local w = walk :: Nav.Walk
+        local last = w.points[#w.points]
+        if distance(last, d) <= PATH_END_NEAR and math.abs(last.z - d.z) <= PATH_END_RISE and w.length <= PATH_LONGEST
+            and Walk.start(e.ped, last, 0.5, false, 1.5) then
+            e.walking = true
+            e.to = last
+            log(string.format("fare walks to the door by the foot path, %.0f m, %.1f m up (%d points)", w.length,
+                last.z - fp.z, #w.points))
+            return false
+        end
+        to_door_itself(e, fp, d, string.format("foot path ends %.1f m off, %+.1f m", distance(last, d), last.z - d.z))
+        return false
+    end
+    to_door_itself(e, fp, d, "no foot path; spot search: " .. tostring(e.missed))
+    return false
 end
 
 function M.tick(dt: number)
@@ -125,6 +191,7 @@ function M.tick(dt: number)
         e.t += dt
         if not exists(e.ped) then
             Walk.forget(e.ped)
+            Nav.drop(e.ask)
             table.remove(leaving, i)
             continue
         end
@@ -141,6 +208,9 @@ function M.tick(dt: number)
                 M.shut_doors(e.cab :: string)
             end
             walk_off(e)
+        end
+        if e.asking and ask_door(e, dt) then
+            continue
         end
         local fp = position(e.ped)
         local seen = here ~= nil and fp ~= nil and distance(here, fp) <= SIGHT
@@ -179,6 +249,7 @@ end
 function M.let_all_go()
     for _, e in leaving do
         Walk.forget(e.ped)
+        Nav.drop(e.ask)
         pcall(let_go, e.ped)
     end
     leaving = {}

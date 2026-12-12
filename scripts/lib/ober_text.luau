@@ -67,6 +67,8 @@ end
 
 -- The game's income line for the payment app ("+ ~1$~" and its icon), with the fare and the tip in ~1$~.
 M.INCOME = { hash = 0x82494029, en = "+ ~1$~ ~BLIP_STYLE_CASH_TYPE_PAY_APP~" } :: Label
+-- The same with the pocket cash icon.
+M.INCOME_CASH = { hash = 0x8E8D721E, en = "+ ~1$~ ~BLIP_STYLE_CASH_TYPE_POCKET~" } :: Label
 
 -- How the game writes money in the player's language, read off a payment mail in `global` ("You Received $5,000
 -- USD", German "5.000 $" with a no-break space): sign before or after, the thousands separator.
@@ -105,12 +107,12 @@ function M.money(n: number): string
     return (if n < 0 then "-" else "") .. s.before .. grouped .. s.after
 end
 
-function M.income(fare: number, tip: number): string
+function M.income(fare: number, tip: number, cash: boolean?): string
     local amount = M.money(fare)
     if tip > 0 then
         amount ..= string.format(" + %s %s", M.money(tip), M.get(M.TIP))
     end
-    local template = M.get(M.INCOME)
+    local template = M.get(if cash then M.INCOME_CASH else M.INCOME)
     local at = string.find(template, "~1$~", 1, true)
     if at == nil then
         return "+ " .. amount

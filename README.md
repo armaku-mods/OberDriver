@@ -2,7 +2,7 @@
 
 # Ober Driver
 
-**v0.1.1, in development.** A ride-hailing job on the phone: start a shift in the Ober app and drive fares in almost
+**v0.1.2, in development.** A ride-hailing job on the phone: start a shift in the Ober app and drive fares in almost
 any vehicle.
 
 This started as a revival of the old taxi job. A ride-hailing app suits today better, so it became Ober.
@@ -12,10 +12,11 @@ This started as a revival of the old taxi job. A ride-hailing app suits today be
 - **Ober app** on the phone's home screen: jobs done, earnings, distance, one row to start or quit. No overlay.
 - **Only at the wheel** of a road vehicle with a free passenger seat, bikes included. Locked for police, ambulance,
   fire and military vehicles and during missions.
-- **1,916 pickup and drop-off points:** 1,231 houses and 685 places (shops, bars, clubs, offices and more), each
+- **1,889 pickup and drop-off points:** 1,204 houses and 685 places (shops, bars, clubs, offices and more), each
   with a kerb stop and its door. Fares come out of the door and walk back to it.
-- **Mixed rides:** pickups within 1 km first, places more often than houses. Lengths mostly 0.8-2 km, some 2-3.5 km,
-  a few 3.5-5.5 km by road. Every pick is checked with the game's route planner.
+- **Pickups close by,** places more often than houses: most of a shift is spent with a fare aboard.
+- **Mixed rides:** mostly 0.8-2 km, some 2-3.5 km, a few 3.5-5.5 km by road. Every pick is checked with the game's
+  route planner, ahead of time, so the next destination and pickup are ready at once.
 - **Mission style:** route and markers, the game's subtitles, named places and districts.
 - **Fares:** wait on the pavement, walk to the car when it slows down beside them, take the rear seat on their
   side, get back in if they leave the car on the way.

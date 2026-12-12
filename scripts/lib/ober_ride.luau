@@ -9,6 +9,7 @@ local Cabs = require("ober_cabs")
 local Board = require("ober_board")
 local Fare = require("ober_fare")
 local Walk = require("ober_walk")
+local Nav = require("ober_nav")
 local Donor = require("ober_donor")
 local Pay = require("ober_pay")
 local Text = require("ober_text")
@@ -25,7 +26,8 @@ local M = {}
 
 -- Ride length by road: a band drawn by weight, a wish within it, then a place whose route lies in the band (or the
 -- one closest to the wish). Mostly short and middle rides, now and then a long one.
-local RIDE_BANDS = {
+type Band = { weight: number, lo: number, hi: number }
+local RIDE_BANDS: { Band } = {
     { weight = 0.60, lo = 800, hi = 2000 },
     { weight = 0.30, lo = 2000, hi = 3500 },
     { weight = 0.10, lo = 3500, hi = 5500 },
@@ -55,6 +57,9 @@ local STREET_RANGE = 60
 local SPOT_LAST, SPOT_RETRY = 100, 1
 -- A fare from a house comes out of its door when the door lies this far from the spot.
 local DOOR_WALK_MIN, DOOR_WALK_MAX = 4, 45
+-- A fare walking out from a door gets in once this close to the stopped cab (the enter task alone over a long
+-- walk ran out of time or into a railing).
+local DOOR_ENTER = 12
 -- A spawn this far above the spot stands on an upper floor (a motel walkway): it walks down by the nav mesh first;
 -- the enter task alone ran into the railing.
 local UPPER_FLOOR = 2.0
@@ -77,6 +82,19 @@ type Job = {
     spot: Point?,
     -- a fare from a house comes out of its door: spawned here, walks to the spot
     spawn_at: Point?,
+    -- the fare spot: a candidate at the street, then the walk from the kerb to it (the spot is its last point)
+    spot_cand: Point?,
+    spot_ask: number?,
+    -- a house's door with a walk to the spot (its first point), and how this fare comes: "street" (waits there),
+    -- "door" (walks out of the door) or "porch" (waits at the door, walks out when the cab stops)
+    door_cand: Point?,
+    door_ask: number?,
+    door_done: boolean?,
+    door_at: Point?,
+    variant: string?,
+    spawn_decided: boolean?,
+    porch: boolean?,
+    from_door: boolean?,
     walking: boolean,
     meeting: Point?,
     meet_aim: number?,
@@ -104,11 +122,17 @@ type Job = {
     beside: number?,
     side: string?,
     around: number?,
+    seat: number?,
+    approach: boolean?,
+    approached: boolean?,
 }
 
 local job: Job? = nil
-local NEXT_DELAY = 6
+-- After a cancel, so its text can be read; after a drop-off the next pickup is planned already and its route
+-- follows as soon as the fare is out.
+local NEXT_DELAY, NEXT_AFTER_DROP = 6, 1.5
 local UNSEATED_LIMIT = 2
+-- `choosing`: the next pickup, planned from the destination while a ride runs, or from the cab between rides.
 type Shift = { cab: string, streak: number, next_at: number?, away: number, choosing: Pick.Choice? }
 local shift: Shift? = nil
 
@@ -166,6 +190,8 @@ local function end_job(text: string?, failed: boolean?)
     Marks.clear_all()
     Pick.cancel(j.choice)
     Pay.cancel()
+    Nav.drop(j.spot_ask)
+    Nav.drop(j.door_ask)
     if failed and j.fare ~= nil then
         Voice.say(j.fare, Voice.FARE_CANCELLED)
         Voice.say(H.player_ped(), Voice.DRIVER_CANCELLED, 1.5)
@@ -186,8 +212,11 @@ local function end_job(text: string?, failed: boolean?)
     if sh ~= nil then
         if failed then
             sh.streak = 0
+            -- planned from a destination the cab never reached
+            Pick.cancel(sh.choosing)
+            sh.choosing = nil
         end
-        sh.next_at = U.clock + NEXT_DELAY
+        sh.next_at = U.clock + (if failed then NEXT_DELAY else NEXT_AFTER_DROP)
     end
 end
 
@@ -282,12 +311,17 @@ local function take_fare(j: Job, ped: string, how: string)
     local spot = j.spot
     local born = position(ped)
     local up = if born ~= nil and spot ~= nil then born.z - (spot :: Point).z else 0
-    if how == "spawned" and (j.spawn_at ~= nil or up > UPPER_FLOOR) and spot ~= nil
+    if how == "spawned" and j.porch then
+        how_wait = "at the door until the cab stops, " .. Fare.wait(ped)
+    elseif how == "spawned" and (j.spawn_at ~= nil or up > UPPER_FLOOR) and spot ~= nil
         and Walk.start(ped, spot :: Point, 0.5, false, if up > UPPER_FLOOR then 1.0 else nil) then
         j.walking = true
-        how_wait = if j.spawn_at ~= nil then "comes out of the door"
+        j.from_door = j.variant == "door"
+        how_wait = if j.from_door then "comes out of the door"
+            elseif j.spawn_at ~= nil then "walks to the spot"
             else string.format("walks down from %.1f m above the spot", up)
     else
+        j.porch = false
         how_wait = Fare.wait(ped)
     end
     j.phase = "wait"
@@ -299,6 +333,30 @@ local function take_fare(j: Job, ped: string, how: string)
     end
     log(string.format("fare %s (model %s, %s, %.0f m from the spot), waits: %s", how, tostring(model),
         Peds.describe(ped), if fp ~= nil and spot ~= nil then distance(fp, spot) else -1, how_wait))
+end
+
+local function draw_wish(): (Band, number)
+    local u = math.random()
+    local band = RIDE_BANDS[#RIDE_BANDS]
+    for _, b in RIDE_BANDS do
+        if u < b.weight then
+            band = b
+            break
+        end
+        u -= b.weight
+    end
+    return band, band.lo + math.random() * (band.hi - band.lo)
+end
+
+-- The destination is planned from the pickup while the cab drives there, so it stands once the fare sits.
+local function plan_destination(j: Job)
+    local band, wish = draw_wish()
+    local p = j.pickup
+    local c = Pick.destination_choice({ x = p.x, y = p.y, z = p.z }, wish, p, band.lo, band.hi)
+    j.choice = c
+    -- far from the player the road nodes may not be loaded: one start at the pickup itself then
+    log(string.format("ride wish %.1f km, destination planned ahead from the pickup (%d starts, first %.0f m off)",
+        wish / 1000, #c.starts, distance(c.starts[1], p)))
 end
 
 local function start_ride(cab: string, pickup: Place, route_m: number?)
@@ -327,19 +385,23 @@ local function start_ride(cab: string, pickup: Place, route_m: number?)
     log(string.format("ride at %.1f %.1f, pickup %s at %.1f %.1f %.1f", here.x, here.y, pickup.name, pickup.x,
         pickup.y, pickup.z))
     say(Text.go_to(pickup, here))
+    plan_destination(job :: Job)
 end
 
 -- The next pickup: a kerb point of a road around the cab that a route reaches without a long detour.
+local function begin_pickup(sh: Shift, from: Point)
+    math.randomseed(math.floor(U.clock * 1000 + from.x * 7 + from.y * 13) + Pick.session * 7919)
+    -- a pickup at a house needs someone to copy an outfit from: without a donor held, only places with people
+    sh.choosing = Pick.pickup_choice(from, Donor.get() ~= nil)
+end
+
 local function choose_pickup(sh: Shift, dt: number)
     local c = sh.choosing
     if c == nil then
         local here = position(sh.cab)
-        if here == nil then
-            return
+        if here ~= nil then
+            begin_pickup(sh, here)
         end
-        math.randomseed(math.floor(U.clock * 1000 + here.x * 7 + here.y * 13) + Pick.session * 7919)
-        -- a pickup at a house needs someone to copy an outfit from: without a donor held, only places with people
-        sh.choosing = Pick.pickup_choice(here, Donor.get() ~= nil)
         return
     end
     Pick.choose_tick(c, dt)
@@ -348,7 +410,7 @@ local function choose_pickup(sh: Shift, dt: number)
     end
     sh.choosing = nil
     if c.result == nil then
-        -- no road at all within 3.5 km: try again from wherever the cab is next
+        -- no drop point within 5 km, or no start around the cab plans a route: again from wherever the cab is next
         sh.next_at = U.clock + NEXT_DELAY
         return
     end
@@ -375,6 +437,7 @@ local function shift_tick(dt: number)
         return
     end
     if not exists(sh.cab) then
+        log("cab gone from the world: shift ends")
         stop_shift(offline_text())
         return
     end
@@ -382,6 +445,7 @@ local function shift_tick(dt: number)
     local in_cab = ped ~= nil and H.current_vehicle(ped) == sh.cab
     sh.away = if in_cab then 0 else sh.away + dt
     if sh.away > AWAY_LIMIT then
+        log(string.format("out of the cab for %d s: shift ends", AWAY_LIMIT))
         stop_shift(offline_text())
         return
     end
@@ -394,13 +458,14 @@ local function shift_tick(dt: number)
     end
 end
 
--- Where a fare from a house is spawned: outside its door, so they come out of it; nil for places or no door spot.
-local function door_spawn(p: Place, spot: Point): Point?
-    local front = p.front
-    if not p.home or front == nil then
+-- Where a fare from a house could come from: outside its door (the map data's door, not a yard guess); nil for
+-- places, mailbox houses or no door spot. Its walk to the spot is checked next.
+local function door_candidate(p: Place, spot: Point): Point?
+    local door = p.door
+    if not p.home or door == nil then
         return nil
     end
-    local q, missed = Walk.door_spot(front :: Point, spot)
+    local q, missed = Walk.door_spot(door :: Point, spot)
     local d = if q ~= nil then distance(q, spot) else -1
     if q == nil or d < DOOR_WALK_MIN or d > DOOR_WALK_MAX then
         log(string.format("fare waits at the spot (door spot %s, %.0f m from it)",
@@ -412,9 +477,9 @@ end
 
 -- A spawn closer to the cab than this would appear in front of it (a retry after a spawn that never showed): the
 -- fare comes from a pavement point about SPAWN_AWAY metres beyond the spot instead and walks to it; failing that,
--- from a house's yard (its door), off the road.
+-- from a house's door when it has a walk to the spot and is not in view.
 local SPAWN_GAP, SPAWN_AWAY, YARD_GAP = 35, 30, 12
-local function away_spawn(spot: Point, cab_at: Point, place: Place): Point?
+local function away_spawn(spot: Point, cab_at: Point, door_at: Point?): Point?
     local dx, dy = spot.x - cab_at.x, spot.y - cab_at.y
     local len = math.sqrt(dx * dx + dy * dy)
     if len < 1 then
@@ -427,17 +492,113 @@ local function away_spawn(spot: Point, cab_at: Point, place: Place): Point?
             distance(q, spot)))
         return q
     end
-    local front = place.front
-    if place.home and front ~= nil then
-        local y = Pick.pavement(front :: Point)
-        if y ~= nil and distance(y, cab_at) >= YARD_GAP and math.abs(y.z - spot.z) <= UPPER_FLOOR then
-            log(string.format("cab %.0f m from the spot: the fare comes from the yard, %.0f m off", distance(cab_at, spot),
-                distance(y, spot)))
-            return y
-        end
+    if door_at ~= nil and distance(door_at :: Point, cab_at) >= YARD_GAP and not Nav.visible(door_at :: Point, 1.5) then
+        log(string.format("cab %.0f m from the spot: the fare comes from the door, %.0f m off", distance(cab_at, spot),
+            distance(door_at :: Point, spot)))
+        return door_at
     end
     log("no spawn point away from the cab: the fare comes at the spot")
     return nil
+end
+
+-- The fare spot, settled by the game's walks: a candidate at the street (on the last try with none, the kerb point
+-- itself), then the walk from the kerb to it; the spot is the walk's last point, on the ground (never on a fence or
+-- beside a mailbox on top of something). For a house with a door, then the walk from its door to the spot, and how
+-- this fare comes. "busy" while the game answers (one request a second), "done", or "failed" (no walk even at the
+-- kerb). Asked within SPAWN_RANGE only: far off the nav mesh is not loaded and every walk reads "none".
+local function settle_spot(j: Job, d: number): string
+    local p = j.pickup
+    local kerb: Point = { x = p.x, y = p.y, z = p.z }
+    if j.spot == nil then
+        if j.spot_ask == nil then
+            if j.spot_cand == nil then
+                local last = d <= SPOT_LAST
+                local cand = Pick.fare_spot(p, last)
+                if cand == nil then
+                    if not last then
+                        -- the pavement round the pickup may not be loaded yet: again closer
+                        if not j.spot_said then
+                            j.spot_said = true
+                            log(string.format("no spot for the fare yet, %.0f m away: again closer", d))
+                        end
+                        j.timer = -SPOT_RETRY
+                        return "busy"
+                    end
+                    log("no spot at the street: the fare waits at the kerb")
+                    cand = kerb
+                end
+                j.spot_cand = cand
+            end
+            j.spot_ask = Nav.ask(kerb, j.spot_cand :: Point)
+            return "busy"
+        end
+        local state, walk = Nav.read(j.spot_ask :: number)
+        if state == "pending" then
+            return "busy"
+        end
+        j.spot_ask = nil
+        local cand = j.spot_cand :: Point
+        if state ~= "found" or walk == nil then
+            if distance(cand, kerb) > 0.5 then
+                log(string.format("no walk from the kerb to %.1f %.1f %.1f: the fare waits at the kerb", cand.x, cand.y,
+                    cand.z))
+                j.spot_cand = kerb
+                return "busy"
+            end
+            log("no walk at the kerb either")
+            return "failed"
+        end
+        local w = walk :: Nav.Walk
+        local spot = w.points[#w.points]
+        j.spot = spot
+        log(string.format("fare spot %.1f %.1f %.1f, walk from the kerb %.1f m (%d points)", spot.x, spot.y, spot.z,
+            w.length, #w.points))
+        j.door_cand = door_candidate(p, spot)
+        if j.door_cand == nil then
+            j.door_done = true
+            j.variant = "street"
+            return "done"
+        end
+    end
+    if j.door_ask == nil then
+        j.door_ask = Nav.ask(j.door_cand :: Point, j.spot :: Point)
+        return "busy"
+    end
+    local state, walk = Nav.read(j.door_ask :: number)
+    if state == "pending" then
+        return "busy"
+    end
+    j.door_ask = nil
+    j.door_done = true
+    if state ~= "found" or walk == nil then
+        log("no walk from the door to the spot: the fare waits at the street")
+        j.variant = "street"
+        return "done"
+    end
+    local w = walk :: Nav.Walk
+    j.door_at = w.points[1]
+    local u = math.random()
+    j.variant = if u < 1 / 3 then "street" elseif u < 2 / 3 then "door" else "porch"
+    log(string.format("house with a door: walk to the spot %.1f m (%d points), the fare %s", w.length, #w.points,
+        if j.variant == "street" then "waits at the street"
+            elseif j.variant == "door" then "comes out of the door"
+            else "waits at the door"))
+    return "done"
+end
+
+-- A spawned fare faces the street: from where they appear (or from the door, when that is the kerb stop itself)
+-- toward the kerb stop. A heading of 0 (north) left many facing a house wall or the door.
+local function street_heading(j: Job, at: Point): number
+    local p = j.pickup
+    local from = at
+    if distance(at, p) < 1.5 and p.front ~= nil then
+        from = p.front :: Point
+    end
+    local dx, dy = p.x - from.x, p.y - from.y
+    if dx * dx + dy * dy < 0.01 then
+        return 0
+    end
+    return math.deg(math.atan2(-dx, dy)) % 360
 end
 
 -- Near the pickup: spawn a fare at the spot with the model of a walker nearby (whose outfit it then copies), or
@@ -462,8 +623,20 @@ local function make_fare(j: Job): boolean
     if source ~= nil and model ~= nil and j.tries < SPAWN_TRIES then
         j.source = source
         local cab_at = position(j.cab)
+        if not j.spawn_decided then
+            j.spawn_decided = true
+            if (j.variant == "door" or j.variant == "porch") and j.door_at ~= nil then
+                if Nav.visible(j.door_at :: Point, 1.5) then
+                    log("the door is in view: the fare waits at the street instead")
+                    j.variant = "street"
+                else
+                    j.spawn_at = j.door_at
+                    j.porch = j.variant == "porch"
+                end
+            end
+        end
         if j.spawn_at == nil and cab_at ~= nil and distance(cab_at, spot) < SPAWN_GAP then
-            j.spawn_at = away_spawn(spot, cab_at, j.pickup)
+            j.spawn_at = away_spawn(spot, cab_at, j.door_at)
         end
         local before: { [string]: boolean } = {}
         local born = j.spawn_at or spot
@@ -471,7 +644,8 @@ local function make_fare(j: Job): boolean
             before[p] = true
         end
         j.before = before
-        local okc, queued = call("VISE::_CREATE_PED", "u64,v3,f32->i32", model, born.x, born.y, born.z, 0.0)
+        local okc, queued = call("VISE::_CREATE_PED", "u64,v3,f32->i32", model, born.x, born.y, born.z,
+            street_heading(j, born))
         if okc and queued == 1 then
             j.model = model
             j.phase = "find"
@@ -518,18 +692,35 @@ local STUCK_SECONDS, STUCK_RANGE = 4, 2.5
 local BESIDE_SECONDS = 5
 -- A seat across the cab from the fare: they walk around the front first.
 local SEAT_SIDE = { [0] = "right", [1] = "left", [2] = "right" }
+
+-- A point beside the cab on the side of `seat` (else `side`), where the fare gets in; nil when unknown.
+local function beside(cab: string, seat: number?, side: string?): Point?
+    local c = position(cab)
+    local okf, fx, fy = call("ENTITY::GET_ENTITY_FORWARD_VECTOR", "h->v3", cab)
+    if c == nil or not okf or type(fx) ~= "number" or type(fy) ~= "number" then
+        return nil
+    end
+    local s = (if seat ~= nil then SEAT_SIDE[seat :: number] else nil) or side
+    if s ~= "right" and s ~= "left" then
+        return nil
+    end
+    local k = if s == "right" then 1.8 else -1.8
+    return { x = c.x + fy * k, y = c.y - fx * k, z = c.z }
+end
 local function enter(j: Job, fare: string, cab: string, seat: number?)
     local seats = j.seats :: { number }
     seat = seat or if #seats > 0 then table.remove(seats, 1) else -2
     local s = seat :: number
+    -- a bike has no doors: the fare mounts from their own side
     if j.around == nil and j.side ~= nil and SEAT_SIDE[s] ~= nil and SEAT_SIDE[s] ~= j.side
-        and Board.around(fare, cab, j.side :: string) then
+        and not Cabs.is_bike(cab) and Board.around(fare, cab, j.side :: string) then
         j.around = s
         j.side = SEAT_SIDE[s]
         log(string.format("fare walks around the cab to seat %d", s))
         return
     end
     j.around = nil
+    j.seat = seat
     call("TASK::TASK_ENTER_VEHICLE", "h,h,i32,i32,f32,i32->", fare, cab, 30000, seat, 1.0, 0)
     Cabs.entering(cab, seat)
     j.closest = math.huge
@@ -584,11 +775,13 @@ local function step(j: Job, dt: number)
     j.timer += dt
     local cab = j.cab
     if not exists(cab) then
+        log("cab gone from the world: shift ends")
         stop_shift(offline_text())
         return
     end
     local okd, dead = call("ENTITY::IS_ENTITY_DEAD", "h->b", cab)
     if okd and dead then
+        log("cab destroyed: shift ends")
         stop_shift(offline_text())
         return
     end
@@ -599,6 +792,7 @@ local function step(j: Job, dt: number)
     else
         j.away += dt
         if j.away > AWAY_LIMIT then
+            log(string.format("out of the cab for %d s: shift ends", AWAY_LIMIT))
             stop_shift(offline_text(), true)
             return
         end
@@ -609,6 +803,7 @@ local function step(j: Job, dt: number)
         local fare = j.fare :: string
         local okf, gone = call("PED::IS_PED_DEAD_OR_DYING", "h,b->b", fare, true)
         if not exists(fare) or (okf and gone) then
+            log(if exists(fare) then "fare dead (a crash)" else "fare gone from the world")
             j.fare = nil
             end_job(Text.get(Text.TRIP_CANCELED), true)
             return
@@ -618,30 +813,23 @@ local function step(j: Job, dt: number)
     if at == nil then
         return
     end
+    if j.choice ~= nil and j.phase ~= "choose_dest" then
+        Pick.choose_tick(j.choice :: Pick.Choice, dt)
+    end
 
     if j.phase == "pickup" then
         if distance(at, j.pickup) > SPAWN_RANGE or j.timer < 0 then
             return
         end
-        if j.spot == nil then
-            local d = distance(at, j.pickup)
-            local last = d <= SPOT_LAST
-            local spot = Pick.fare_spot(j.pickup, last)
-            if spot == nil then
-                if not last then
-                    -- the nav mesh round the pickup may not be loaded yet: again closer
-                    if not j.spot_said then
-                        j.spot_said = true
-                        log(string.format("no spot for the fare yet, %.0f m away: again closer", d))
-                    end
-                    j.timer = -SPOT_RETRY
-                    return
-                end
+        if j.spot == nil or not j.door_done then
+            local state = settle_spot(j, distance(at, j.pickup))
+            if state == "failed" then
                 end_job(Text.get(Text.TRIP_CANCELED), true)
                 return
             end
-            j.spot = spot
-            j.spawn_at = door_spawn(j.pickup, spot)
+            if state ~= "done" then
+                return
+            end
         end
         if not make_fare(j) then
             j.timer = -RETRY_EVERY
@@ -715,13 +903,24 @@ local function step(j: Job, dt: number)
         end
         local d = distance(at, fp)
         local v = speed(cab)
+        if j.porch and not j.walking and v < STOPPED and distance(at, j.spot :: Point) < BOARD_RANGE then
+            j.porch = false
+            local up = fp.z - (j.spot :: Point).z
+            if Walk.start(fare, j.spot :: Point, 0.5, false, if up > UPPER_FLOOR then 1.0 else nil) then
+                j.walking = true
+                j.from_door = true
+                log(string.format("the cab stopped: the fare walks out from the door, %.0f m", distance(fp, j.spot :: Point)))
+            end
+        end
+        -- after a crash the cab rolls on without its driver: the fare waits until the player is back in
         if j.meeting ~= nil then
-            if v > MEET_GIVE_UP or d > BOARD_RANGE * 1.5 then
+            if not in_cab or v > MEET_GIVE_UP or d > BOARD_RANGE * 1.5 then
                 j.meeting = nil
                 j.told = false
                 Walk.forget(fare)
                 call("TASK::CLEAR_PED_TASKS", "h,b->", fare, false)
-                log(string.format("cab went on (%.1f m/s, %.0f m): fare waits again: %s", v, d, Fare.wait(fare)))
+                log(string.format("%s (%.1f m/s, %.0f m): fare waits again: %s",
+                    if in_cab then "cab went on" else "driver off the cab", v, d, Fare.wait(fare)))
             else
                 Walk.tick(fare, dt)
                 j.meet_aim = (j.meet_aim or 0) + dt
@@ -731,19 +930,21 @@ local function step(j: Job, dt: number)
                     Walk.start(fare, at, 3)
                 end
             end
-        elseif not j.walking and d < MEET_RANGE and v >= STOPPED and v < MEET_SPEED then
+        elseif in_cab and not j.walking and d < MEET_RANGE and v >= STOPPED and v < MEET_SPEED then
             -- the cab slows down beside them: they walk toward it while it rolls to a stop
             if Walk.start(fare, at, 3) then
+                j.porch = false
                 j.meeting = at
                 j.meet_aim = 0
                 log(string.format("fare walks toward the rolling cab (%.1f m/s, %.0f m)", v, d))
             end
         end
-        if (j.meeting ~= nil or j.walking) and d < MEET_RANGE and not j.told and v >= STOPPED then
+        if in_cab and (j.meeting ~= nil or j.walking) and d < MEET_RANGE and not j.told and v >= STOPPED then
             j.told = true
             say(Text.get(Text.STOP_VEHICLE))
         end
-        if d < BOARD_RANGE and v < STOPPED and not (j.walking and math.abs(fp.z - at.z) > UPPER_FLOOR) then
+        local far_out = j.walking and (math.abs(fp.z - at.z) > UPPER_FLOOR or (j.from_door and d > DOOR_ENTER))
+        if in_cab and d < BOARD_RANGE and v < STOPPED and not j.porch and not far_out then
             local seats, side = rear_seats(cab, fare)
             j.seats = seats
             j.side = side
@@ -799,18 +1000,20 @@ local function step(j: Job, dt: number)
                 say(Text.go_to(back, position(cab)))
                 return
             end
-            local u = math.random()
-            local band = RIDE_BANDS[#RIDE_BANDS]
-            for _, b in RIDE_BANDS do
-                if u < b.weight then
-                    band = b
-                    break
-                end
-                u -= b.weight
+            local c = j.choice
+            if c ~= nil and c.done and c.length == nil then
+                -- no checked route from the pickup: once more from where the fare got in
+                log("destination planned ahead has no checked route: planned again from here")
+                c = nil
+            elseif c ~= nil and not c.done then
+                log("destination planned ahead: still planning")
             end
-            local wish = band.lo + math.random() * (band.hi - band.lo)
-            log(string.format("ride wish %.1f km", wish / 1000))
-            j.choice = Pick.destination_choice(at, wish, j.pickup, band.lo, band.hi)
+            if c == nil then
+                local band, wish = draw_wish()
+                log(string.format("ride wish %.1f km", wish / 1000))
+                c = Pick.destination_choice(at, wish, j.pickup, band.lo, band.hi)
+            end
+            j.choice = c
             j.phase = "choose_dest"
             j.timer = 0
             return
@@ -831,6 +1034,18 @@ local function step(j: Job, dt: number)
             end
             return
         end
+        if j.approach then
+            local state = Walk.tick(fare, dt)
+            if state == "walking" then
+                return
+            end
+            j.approach = false
+            Walk.forget(fare)
+            call("TASK::CLEAR_PED_TASKS", "h,b->", fare, false)
+            log("fare walk to the cab's side: " .. state)
+            enter(j, fare, cab, j.seat)
+            return
+        end
         local okj, jacking = call("PED::IS_PED_JACKING", "h->b", fare)
         local okc, fighting = call("PED::IS_PED_IN_COMBAT", "h,h->b", fare, H.player_ped() or fare)
         local cp = position(cab)
@@ -847,6 +1062,19 @@ local function step(j: Job, dt: number)
                 j.stuck = 0
             elseif d > STUCK_RANGE then
                 j.stuck += dt
+            end
+            if j.stuck > STUCK_SECONDS and d < 15 and not j.approached then
+                -- the enter task found no way from there: a walk to the seat's side of the cab first, the same seat
+                -- after it (switching seats sent the fare to the other side and back)
+                j.approached = true
+                local side = beside(cab, if Cabs.is_bike(cab) then nil else j.seat, j.side)
+                if side ~= nil and Walk.start(fare, side :: Point, 1.0) then
+                    j.approach = true
+                    j.stuck = 0
+                    j.closest = math.huge
+                    log(string.format("fare stuck %.1f m from the cab: walks to its side first", d))
+                    return
+                end
             end
             if j.stuck > STUCK_SECONDS and d < 15 and #(j.seats :: { number }) > 0 then
                 log(string.format("fare stuck %.1f m from the cab", d))
@@ -903,6 +1131,11 @@ local function step(j: Job, dt: number)
         log(string.format("destination %s at %.1f %.1f, %.1f km straight, route %s", dest.name, dest.x, dest.y,
             distance(at, dest) / 1000, if c.length then string.format("%.1f km", (c.length :: number) / 1000) else "?"))
         say(Text.go_to(dest, at))
+        local sh = shift
+        if sh ~= nil and sh.choosing == nil then
+            begin_pickup(sh, { x = dest.x, y = dest.y, z = dest.z })
+            log("next pickup planned ahead from the destination")
+        end
         return
     end
 
@@ -911,6 +1144,10 @@ local function step(j: Job, dt: number)
         local dest = j.dest :: Place
         keep_seated(fare)
         Pay.tick(dt)
+        local sh = shift
+        if sh ~= nil and sh.choosing ~= nil then
+            Pick.choose_tick(sh.choosing :: Pick.Choice, dt)
+        end
         if j.doors_at ~= nil and U.clock >= (j.doors_at :: number) then
             j.doors_at = nil
             Fare.shut_doors(cab)
@@ -951,11 +1188,16 @@ local function step(j: Job, dt: number)
             Voice.say(H.player_ped(), if tip <= 0 then Voice.DRIVER_THANKS_MEH
                 elseif tip >= fare_price * BIG_TIP then Voice.DRIVER_THANKS_BIG else Voice.DRIVER_THANKS, 1.5)
             Stats.add(route_m, fare_price + tip)
-            Pay.credit(fare_price + tip)
+            local _, in_cash = Pay.credit(fare_price + tip)
             call("TASK::TASK_LEAVE_VEHICLE", "h,h,i32,u64,u64,u64,i32->", fare, cab, 0, 0, 0, 0, 0)
             say(Text.get(Text.TRIP_COMPLETE))
-            j.door_after = dest.front
-            hud(11, Text.income(fare_price, tip), 5)
+            -- a house with only a mailbox has no door to go in by: the fare walks off like any pedestrian
+            if dest.home and dest.door == nil then
+                log("no door at this house: the fare walks off")
+            else
+                j.door_after = dest.front
+            end
+            hud(11, Text.income(fare_price, tip, in_cash), 3)
             Marks.clear()
             j.phase = "leave"
             j.timer = 0
