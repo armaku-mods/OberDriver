@@ -54,6 +54,14 @@ A shift ends after 20 s out of the car, on a mission start, a character switch o
 1. Install VISE from the link above as its readme describes, or replace an existing VISE with it.
 2. Copy this repository's `scripts` folder over VISE's `scripts` folder.
 
+VISE loads at most 8 scripts by default. With other VISE mods installed the Ober app may not show up; raise the
+limit in `vise.ini`:
+
+```ini
+[luau]
+max_scripts = 64
+```
+
 Uninstall: delete `scripts/ober_driver.luau`, `scripts/lib/ober_*.luau`, `scripts/media/ober_icon.png` and
 `scripts/.data/ober_driver.json`.
 
