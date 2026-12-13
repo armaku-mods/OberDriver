@@ -107,6 +107,12 @@ type Job = {
     before: { [string]: boolean }?,
     route_m: number?,
     choice: Pick.Choice?,
+    -- the ride wish and its band; searches for a destination after the first found none, and when the next starts
+    wish: number?,
+    band_lo: number?,
+    band_hi: number?,
+    dest_tries: number?,
+    dest_retry_at: number?,
     doors_at: number?,
     seated_at: number?,
     nobody_said: boolean,
@@ -133,6 +139,8 @@ local job: Job? = nil
 -- follows as soon as the fare is out.
 local NEXT_DELAY, NEXT_AFTER_DROP = 6, 1.5
 local UNSEATED_LIMIT = 2
+-- Seconds between wider destination searches after the second, while the cab moves on to other starts.
+local DEST_RETRY_WAIT = 3
 -- `choosing`: the next pickup, planned from the destination while a ride runs, or from the cab between rides.
 type Shift = { cab: string, streak: number, next_at: number?, away: number, choosing: Pick.Choice? }
 local shift: Shift? = nil
@@ -355,6 +363,7 @@ local function plan_destination(j: Job)
     local p = j.pickup
     local c = Pick.destination_choice({ x = p.x, y = p.y, z = p.z }, wish, p, band.lo, band.hi)
     j.choice = c
+    j.wish, j.band_lo, j.band_hi = wish, band.lo, band.hi
     -- far from the player the road nodes may not be loaded: one start at the pickup itself then
     log(string.format("ride wish %.1f km, destination planned ahead from the pickup (%d starts, first %.0f m off)",
         wish / 1000, #c.starts, distance(c.starts[1], p)))
@@ -1030,6 +1039,7 @@ local function step(j: Job, dt: number)
                 local band, wish = draw_wish()
                 log(string.format("ride wish %.1f km", wish / 1000))
                 c = Pick.destination_choice(at, wish, j.pickup, band.lo, band.hi)
+                j.wish, j.band_lo, j.band_hi = wish, band.lo, band.hi
             end
             j.choice = c
             j.phase = "choose_dest"
@@ -1127,6 +1137,14 @@ local function step(j: Job, dt: number)
         if j.fare ~= nil then
             keep_seated(j.fare :: string)
         end
+        if j.choice == nil then
+            if U.clock < (j.dest_retry_at or 0) then
+                return
+            end
+            local wish = j.wish or 1500
+            j.choice = Pick.destination_choice(at, wish, j.pickup, j.band_lo or wish * 0.8, j.band_hi or wish * 1.2,
+                true)
+        end
         local c = j.choice :: Pick.Choice
         Pick.choose_tick(c, dt)
         if not c.done then
@@ -1134,7 +1152,11 @@ local function step(j: Job, dt: number)
         end
         j.choice = nil
         if c.result == nil then
-            end_job(Text.get(Text.TRIP_CANCELED), true)
+            -- the fare stays: searched again, wider, from where the cab is then (another start, other candidates)
+            local n = (j.dest_tries or 0) + 1
+            j.dest_tries = n
+            j.dest_retry_at = U.clock + (if n == 1 then 0 else DEST_RETRY_WAIT)
+            log(string.format("no destination with a route (search %d): searching wider from the cab", n))
             return
         end
         local dest = c.result :: Place

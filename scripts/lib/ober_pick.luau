@@ -29,11 +29,12 @@ end
 -- Node search flags (1 = any road): with 0 the search returned a highway node and none near an airport.
 local NODE_FLAGS = 1
 local RECENT_KEY = "ober_recent"
-local RECENT_MAX = 15
-local RECENT_RADIUS = 250
--- A pickup only keeps off the same corner of the last few: with the destinations' 250 m, a town the player drives
--- in for a while ran out of pickups (1 of 99 drop points within 800 m left) and the next fare waited 3 km out.
+local RECENT_MAX = 5
+-- Pickups and destinations only keep off the same corner of the last few: with 15 x 250 m a town the player drives
+-- in for a while ran out of them (1 of 99 pickups within 800 m left; 44 of 48 destinations of a 0.9 km ride, so a
+-- seated fare got off again).
 local PICKUP_RECENT_RADIUS, PICKUP_RECENT_COUNT = 60, 5
+local DEST_RECENT_RADIUS, DEST_RECENT_COUNT = 100, 5
 local AWAY_FROM_PICKUP = 400
 local DROP_END_MAX = 50
 -- Road distance over straight distance in towns is mostly 1.2-1.5.
@@ -201,7 +202,8 @@ function M.fare_spot(p: Place, last: boolean): Point?
     return nil
 end
 
--- The last pickups and destinations, kept across game starts, so the same corners do not come back soon.
+-- The last pickups (kept across game starts) and destinations (this game and save only), so the same corners do not
+-- come back soon.
 type Recent = { pickups: { Point }, dests: { Point } }
 local recent: Recent = { pickups = {}, dests = {} }
 
@@ -226,11 +228,12 @@ function M.load_recent()
     local ok, saved = pcall(vise.storage.get, RECENT_KEY)
     if ok and type(saved) == "table" then
         local t = saved :: any
-        recent = { pickups = points_of(t.pickups), dests = points_of(t.dests) }
+        recent = { pickups = points_of(t.pickups), dests = {} }
     end
     local oks, n = pcall(vise.storage.get, SESSION_KEY)
     M.session = (if oks and type(n) == "number" then n else 0) + 1
     pcall(vise.storage.set, SESSION_KEY, M.session)
+    M.load_noroute()
 end
 
 local function remember(list: { Point }, p: Point)
@@ -238,15 +241,19 @@ local function remember(list: { Point }, p: Point)
     while #list > RECENT_MAX do
         table.remove(list)
     end
-    pcall(vise.storage.set, RECENT_KEY, recent)
 end
 
 function M.remember_pickup(p: Point)
     remember(recent.pickups, p)
+    pcall(vise.storage.set, RECENT_KEY, { pickups = recent.pickups })
 end
 
 function M.remember_dest(p: Point)
     remember(recent.dests, p)
+end
+
+function M.forget_dests()
+    recent.dests = {}
 end
 
 local function is_recent(list: { Point }, p: Point, radius: number, count: number): boolean
@@ -295,12 +302,48 @@ local function door_of(d: Drops.Drop): Point
     return d.door
 end
 
--- Drop points (houses and places of the map data, at the kerb of a mainland road) in a ring, not recent, as places
--- of the pick; `away` keeps them off a point (the pickup).
+-- Points whose route loaded empty (none ever filled later): skipped for the rest of the session.
+local dead: { [string]: boolean } = {}
+local function key(p: Point): string
+    return string.format("%.0f,%.0f", p.x, p.y)
+end
+-- Points whose route came back empty in NOROUTE_BLOCK sessions are never drawn again (seen: the same 14 points on
+-- service, private and offroad links, empty in every session, filled the destination ring of a town).
+local NOROUTE_KEY, NOROUTE_BLOCK = "ober_noroute", 2
+local noroute: { [string]: number } = {}
+local counted: { [string]: boolean } = {}
+
+function M.load_noroute()
+    local ok, saved = pcall(vise.storage.get, NOROUTE_KEY)
+    if ok and type(saved) == "table" then
+        for k, n in saved :: any do
+            if type(k) == "string" and type(n) == "number" then
+                noroute[k] = n
+                if n >= NOROUTE_BLOCK then
+                    dead[k] = true
+                end
+            end
+        end
+    end
+end
+
+local function mark_dead(p: Point)
+    local k = key(p)
+    dead[k] = true
+    if not counted[k] then
+        counted[k] = true
+        noroute[k] = (noroute[k] or 0) + 1
+        pcall(vise.storage.set, NOROUTE_KEY, noroute)
+    end
+end
+
+-- Drop points (houses and places of the map data, at the kerb of a mainland road) in a ring, not recent and not
+-- known to have no route, as places of the pick; `away` keeps them off a point (the pickup).
 local function drop_candidates(from: Point, lo: number, hi: number, count: number, list: { Point }, radius: number,
     last: number, away: Point?, place_weight: number, home_weight: number?): ({ Place }, number)
     local drops, total = Drops.sample(from, lo, hi, count, home_weight or 1, place_weight, function(d: Drops.Drop): boolean
-        return not is_recent(list, d, radius, last) and (away == nil or distance(d, away :: Point) > AWAY_FROM_PICKUP)
+        return not dead[key(d)] and not is_recent(list, d, radius, last)
+            and (away == nil or distance(d, away :: Point) > AWAY_FROM_PICKUP)
     end)
     local out: { Place } = {}
     for _, d in drops do
@@ -320,11 +363,16 @@ local function pickups(from: Point, count: number, round: number): { Place }
 end
 
 -- Destination candidates for a ride of about `wish` metres by road: drop points at a straight distance that fits,
--- not near the pickup or a recent destination.
-local function destinations(from: Point, wish: number, pickup: Point?, count: number, skip: { [string]: boolean }):
-    { Place }
-    local fit, total = drop_candidates(from, wish / DETOUR_MAX, wish / DETOUR_MIN, count * 2, recent.dests,
-        RECENT_RADIUS, RECENT_MAX, pickup, 1)
+-- not near the pickup or a recent destination. `wide`: any straight distance from WIDE_MIN on, recent ones too.
+local WIDE_MIN, WIDE_MAX = 300, 3000
+local function destinations(from: Point, wish: number, pickup: Point?, count: number, skip: { [string]: boolean },
+    wide: boolean): { Place }
+    local lo, hi = wish / DETOUR_MAX, wish / DETOUR_MIN
+    if wide then
+        lo, hi = WIDE_MIN, math.max(WIDE_MAX, hi)
+    end
+    local fit, total = drop_candidates(from, lo, hi, count * 2, if wide then {} else recent.dests,
+        DEST_RECENT_RADIUS, DEST_RECENT_COUNT, pickup, 1)
     local out: { Place } = {}
     for _, p in fit do
         local key = string.format("%d,%d", math.floor(p.x), math.floor(p.y))
@@ -333,7 +381,8 @@ local function destinations(from: Point, wish: number, pickup: Point?, count: nu
             table.insert(out, p)
         end
     end
-    log(string.format("destination search: %d drop points fit %.1f km, %d taken", total, wish / 1000, #out))
+    log(string.format("destination search%s: %d drop points fit %.1f km, %d taken", if wide then " (wider)" else "",
+        total, wish / 1000, #out))
     return out
 end
 
@@ -346,11 +395,6 @@ local ROUTE_TIMEOUT = 4.0
 local EMPTY_WAIT = 1.5
 local SAMPLES = 24
 local live: { [number]: boolean } = {}
--- Points whose route loaded empty (none ever filled later): skipped for the rest of the session.
-local dead: { [string]: boolean } = {}
-local function key(p: Point): string
-    return string.format("%.0f,%.0f", p.x, p.y)
-end
 -- Session state: once a route ever loaded the planner is trusted; if the first ones all fail it is taken as not
 -- working and picks go by the road checks alone.
 local sim_works = false
@@ -435,6 +479,8 @@ export type Options = {
     best_first: boolean,
     -- when no start plans a route: the unchecked pick, or none (a pickup is searched again from the cab's next spot)
     blind_pick: boolean,
+    -- never an unchecked pick: none instead (a destination is searched again, wider)
+    checked_only: boolean?,
 }
 
 export type Choice = {
@@ -516,12 +562,15 @@ function M.pickup_choice(from: Point, homes: boolean): Choice
         end })
 end
 
--- The destination: a drop point whose route from `from` is lo..hi long, else the one closest to `wish`.
-function M.destination_choice(from: Point, wish: number, pickup: Point?, lo: number, hi: number): Choice
+-- The destination: a drop point whose route from `from` is lo..hi long, else the one closest to `wish`; none when no
+-- candidate has a route. `wide`: candidates at any distance, recent ones too, and the first round with a route ends it.
+function M.destination_choice(from: Point, wish: number, pickup: Point?, lo: number, hi: number, wide: boolean?): Choice
     local skip: { [string]: boolean } = {}
-    return choice("destination", from, { lo = lo, hi = hi, wish = wish, ratio_max = 2.2, end_max = 250, rounds = 3,
-        blind_pick = true, best_first = false, refill = function(_round: number): { Place }
-            return destinations(from, wish, pickup, 8, skip)
+    local w = wide == true
+    return choice("destination", from, { lo = lo, hi = hi, wish = wish, ratio_max = 2.2, end_max = 250,
+        rounds = if w then 4 else 3, blind_pick = false, checked_only = true, best_first = w,
+        refill = function(_round: number): { Place }
+            return destinations(from, wish, pickup, if w then 12 else 8, skip, w)
         end })
 end
 
@@ -564,7 +613,7 @@ end
 local START_EMPTY_MAX, START_GIVE_UP = 2, 4
 local function empty_route(c: Choice, p: Place): boolean
     if c.start_ok or c.retried[key(p)] then
-        dead[key(p)] = true
+        mark_dead(p)
         return false
     end
     table.insert(c.start_empty, p)
@@ -614,7 +663,11 @@ function M.choose_tick(c: Choice, dt: number)
             if c.best ~= nil then
                 finish(c, c.best, c.best_len, string.format("closest route %.1f km", c.best_len / 1000))
             else
-                finish(c, fallback(c), nil, "no route fits, unchecked")
+                if c.o.checked_only then
+                    finish(c, nil, nil, "no candidate has a route")
+                else
+                    finish(c, fallback(c), nil, "no route fits, unchecked")
+                end
             end
             return
         end
@@ -681,7 +734,7 @@ function M.choose_tick(c: Choice, dt: number)
         if pr.state == "ok" and pr.len > 0 and not c.start_ok then
             c.start_ok = true
             for _, q in c.start_empty do
-                dead[key(q)] = true
+                mark_dead(q)
             end
             c.start_empty = {}
         end

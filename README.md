@@ -2,7 +2,7 @@
 
 # Ober Driver
 
-**v0.1.3, in development.** A ride-hailing job on the phone: start a shift in the Ober app and drive fares in almost
+**v0.2.0, in development.** A ride-hailing job on the phone: start a shift in the Ober app and drive fares in almost
 any vehicle.
 
 This started as a revival of the old taxi job. A ride-hailing app suits today better, so it became Ober.
@@ -44,26 +44,14 @@ destroyed or gone.
 
 ## Requirements
 
-- **VISE with the Ober additions** (phone app screens, text labels, mission route, save data, pay, a guard against a
-  crash on save load), from [armaku-mods/VISE](https://github.com/armaku-mods/VISE/releases/latest). It is VISE
-  0.4.0 plus these additions, so other VISE mods keep working. The additions go to VISE as pull requests; until they are merged, a
-  VISE update from elsewhere removes them and Ober stops working. Use 0.4.0-ober.3 or newer: with older ones the Ober
-  app does not show up while the phone has one notification or none.
+- **VISE 0.5.0 or newer**, from [letilav0/VISE](https://github.com/letilav0/VISE/releases/latest).
 - Game build 1.0.2.1.
 - Tested on Windows only.
 
 ## Install
 
-1. Install VISE from the link above as its readme describes, or replace an existing VISE with it.
+1. Install VISE from the link above as its readme describes.
 2. Copy this repository's `scripts` folder over VISE's `scripts` folder.
-
-VISE loads at most 8 scripts by default. With other VISE mods installed the Ober app may not show up; raise the
-limit in `vise.ini` (a fresh VISE 0.4.0-ober.3 install already has it, an update keeps your old `vise.ini`):
-
-```ini
-[luau]
-max_scripts = 64
-```
 
 Uninstall: delete `scripts/ober_driver.luau`, `scripts/lib/ober_*.luau`, `scripts/media/ober_icon.png` and
 `scripts/.data/ober_driver.json`.

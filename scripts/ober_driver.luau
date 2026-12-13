@@ -205,6 +205,7 @@ vise.on_tick(function(dt)
     if Stats.tick() then
         -- after a save load the shift is always off
         go_offline("a save was loaded", nil)
+        Pick.forget_dests()
     end
     guard_tick()
     U.objective_tick()

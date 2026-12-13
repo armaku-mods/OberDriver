@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.2.0
+
+Ober now runs on the official VISE: no special VISE build any more.
+
+Changes
+- Needs VISE 0.5.0 or newer from letilav0/VISE: everything Ober took from the VISE 0.4.0-ober builds is in the
+  official VISE since 0.5.0. Install it over the ober build.
+
+Fixes
+- A seated fare no longer gets off for want of a destination: the search goes on, wider, until one has a route.
+- Destinations keep off only the last few, and only until the game or a save is loaded.
+- Places the game has no route to are no longer drawn as destinations or pickups.
+
 ## 0.1.3
 
 Fixes
