@@ -17,12 +17,24 @@ type Walk = {
     since: number,
     nav: boolean,
     rise: number?,
+    noroute: number,
+    anchor: Point?,
+    still: number,
+    asked: boolean,
+    asked_at: number,
 }
 
 local walks: { [string]: Walk } = {}
 local nav_ok = true
--- No step closer for this long: stuck (a locked gate, a wall the straight walk ran into).
+-- No step closer and standing still for this long: stuck (a locked gate, a wall the straight walk ran into). A ped
+-- going round the cab is not closer but moving (a fare brushed the cab and its door walk was given up, 12-14).
 local STALL_SECONDS = 5
+local STILL_MOVE = 0.5
+-- After a walk was asked again: longer, as peds in the way move on (a fare held up by people at a mall's doors was
+-- given up after 5 s, 12-14); one more ask once it got AGAIN_GAIN closer.
+local STALL_ASKED = 10
+local AGAIN_GAIN = 2
+local NOROUTE_SECONDS = 1
 local THERE_RISE = 3
 
 -- TASK_FOLLOW_NAV_MESH_TO_COORD takes a script struct (fields 16-byte aligned after an 8-byte header; impl
@@ -35,13 +47,14 @@ local function dist3(a: Point, b: Point): number
     return math.sqrt(h * h + dz * dz)
 end
 
-local function nav(ped: string, p: Point, radius: number, ms: number): boolean
+-- Timeout -1 as the game's scripts give it: a timeout that runs out puts the ped onto the target (into the wall).
+local function nav(ped: string, p: Point, radius: number): boolean
     local b = buffer.create(0x80)
     buffer.writef32(b, 0x08, p.x)
     buffer.writef32(b, 0x0C, p.y)
     buffer.writef32(b, 0x10, p.z)
     buffer.writef32(b, 0x18, 1.0)
-    buffer.writei32(b, 0x20, ms)
+    buffer.writei32(b, 0x20, -1)
     buffer.writef32(b, 0x24, radius)
     buffer.writef32(b, 0x2C, 40000)
     buffer.writef32(b, 0x58, 40000)
@@ -80,7 +93,7 @@ function M.start(ped: string, to: Point, radius: number, straight: boolean?, ris
     local ok = false
     local by_nav = false
     if nav_ok and not straight then
-        ok = nav(ped, to, radius, ms)
+        ok = nav(ped, to, radius)
         by_nav = ok
         if not ok then
             nav_ok = false
@@ -91,7 +104,8 @@ function M.start(ped: string, to: Point, radius: number, straight: boolean?, ris
         ok = M.straight(ped, to, ms)
     end
     if ok then
-        walks[ped] = { to = to, radius = radius, t = 0, limit = limit, best = d, since = 0, nav = by_nav, rise = rise }
+        walks[ped] = { to = to, radius = radius, t = 0, limit = limit, best = d, since = 0, nav = by_nav, rise = rise,
+            noroute = 0, anchor = from, still = 0, asked = false, asked_at = 0 }
     end
     return ok
 end
@@ -113,13 +127,43 @@ function M.tick(ped: string, dt: number): (string, boolean)
         walks[ped] = nil
         return "there", w.nav
     end
+    -- the game's scripts give up on a nav mesh walk once it reports "no route" (2)
+    if w.nav then
+        local okr, result = call("TASK::GET_NAVMESH_ROUTE_RESULT", "h->u32", ped)
+        w.noroute = if okr and result == 2 then w.noroute + dt else 0
+        if w.noroute >= NOROUTE_SECONDS then
+            walks[ped] = nil
+            log(string.format("nav mesh walk has no route (%.1f m short after %.0f s)", d, w.t))
+            return "stuck", true
+        end
+    end
     if d < w.best - 0.5 then
         w.best = d
         w.since = 0
+        if w.asked and d < w.asked_at - AGAIN_GAIN then
+            w.asked = false
+        end
     else
         w.since += dt
     end
-    if w.since > STALL_SECONDS or w.t > w.limit then
+    if w.anchor == nil or distance(p, w.anchor :: Point) > STILL_MOVE then
+        w.anchor = p
+        w.still = 0
+    else
+        w.still += dt
+    end
+    -- a nav mesh walk that came to a halt (a bump knocks a ped out of its walk) is asked once more from where it stands
+    if w.nav and not w.asked and w.since > STALL_SECONDS and w.still > STALL_SECONDS then
+        w.asked = true
+        if nav(ped, w.to, w.radius) then
+            log(string.format("nav mesh walk halted %.1f m short after %.0f s: asked again from here", d, w.t))
+            w.since, w.still, w.best, w.asked_at = 0, 0, d, d
+            w.limit = w.t + 10 + d * 2
+            return "walking", true
+        end
+    end
+    local stall = if w.asked then STALL_ASKED else STALL_SECONDS
+    if (w.since > stall and w.still > stall) or w.t > w.limit then
         walks[ped] = nil
         log(string.format("%s walk stuck %.1f m short after %.0f s", if w.nav then "nav mesh" else "straight", d, w.t))
         return "stuck", w.nav

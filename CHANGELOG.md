@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.3.0
+
+New
+- Own Ober Driver app, drawn into the phone: today's earnings, totals, records and one button for the shift.
+- Ride offers with pickup and destination. Decline one, and the next follows.
+- Turn indicators above the minimap on the way to the fare and to the destination (with the game's GPS Turn
+  Indicators setting on).
+- Fares act more like people in the game: better pathfinding to the car and back to the door, natural reactions to
+  what happens around them.
+- New stats: today, best run of rides in a row, most visited area.
+
+Changes
+- 2,280 pickup and drop-off points, all reachable from the street.
+- Places and areas you just visited come up less often.
+- Needs VISE 0.6.0 or newer.
+
+Fixes
+- Nothing happens to a ride while the game is paused.
+- The route comes back once you remove your own map waypoint.
+
 ## 0.2.0
 
 Ober now runs on the official VISE: no special VISE build any more.

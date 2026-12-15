@@ -102,6 +102,13 @@ function M.of_model(x: number, y: number, z: number, radius: number, model: stri
     return out
 end
 
+-- Our spawn: a mission entity (VISE::_CREATE_PED) on foot. A passer-by of the same model who came by meanwhile is
+-- neither (12-14: a driver was taken as the fare, drove off and was warped onto the bike later).
+function M.ours(ped: string): boolean
+    return flag("ENTITY::IS_ENTITY_A_MISSION_ENTITY", "h->b", ped) == true
+        and not flag("PED::IS_PED_IN_ANY_VEHICLE", "h,b,b,b->b", ped, false, false, false)
+end
+
 -- What the walker tests say about a ped, for the log.
 function M.describe(ped: string): string
     return string.format("human=%s visible=%s mission=%s", tostring(flag("PED::IS_PED_HUMAN", "h->b", ped)),

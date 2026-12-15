@@ -2,49 +2,38 @@
 
 # Ober Driver
 
-**v0.2.0, in development.** A ride-hailing job on the phone: start a shift in the Ober app and drive fares in almost
-any vehicle.
+**v0.3.0.** A ride-hailing job on the phone: start a shift in the Ober Driver app and drive fares in almost any
+vehicle.
 
 This started as a revival of the old taxi job. A ride-hailing app suits today better, so it became Ober.
 
 ## Features
 
-- **Ober app** on the phone's home screen: jobs done, earnings, distance, one row to start or quit. No overlay.
-- **Only at the wheel** of a road vehicle with a free passenger seat, bikes included. Locked for police, ambulance,
-  fire and military vehicles and during missions.
-- **1,889 pickup and drop-off points:** 1,204 houses and 685 places (shops, bars, clubs, offices and more), each
-  with a kerb stop. Where the game has a door, fares come out of it and walk back to it.
-- **Pickups close by,** places more often than houses: most of a shift is spent with a fare aboard.
-- **Mixed rides:** mostly 0.8-2 km, some 2-3.5 km, a few 3.5-5.5 km by road. Every pick is checked with the game's
-  route planner, ahead of time, so the next destination and pickup are ready at once.
-- **Mission style:** route and markers, the game's subtitles, named places and districts.
-- **Fares:** wait on the pavement, walk to the car when it slows down beside them, take the rear seat on their
-  side, get back in if they leave the car on the way.
-- **Voice:** greetings, "let's go" after a stop, thanks that depend on the tip, annoyed words on a cancelled ride.
-- **Pay:** base fare plus a price per km, tip up to half the fare for a quick ride, less for damage. Paid to
-  your BuckMe account, in cash before the story opens it.
-- **Game language:** all shown words are the game's own texts; money and km/miles in the game's format.
-- **Stats per save.** Saves stay loadable without the mod.
+- **Own Ober Driver app** on the phone: today's earnings, your totals and records, one button to start or end a
+  shift.
+- **Ride offers** with pickup and destination: accept or decline.
+- **2,280 pickup and drop-off points:** 1,614 houses and 666 places (shops, bars, clubs, offices and more).
+- **Fares that act like people in the game:** they wait outside or come out of the door, find their way to your car
+  and back home, talk to you and react to what happens around them.
+- **Mixed rides** from 0.8 to 5.5 km, with route, map marks and turn indicators above the minimap, like a mission.
+- **Pay and tips** for a quick and careful ride, to your BuckMe account or in cash.
+- **Stats per save:** totals, today's rides, best run of rides in a row, most visited area.
 
 ## How to play
 
-1. At the wheel of a vehicle, open the phone, open **Ober**, press **Start**, close the phone.
-2. Drive to the marker, stop beside the fare, then drive to the destination and stop.
-3. The next fare follows until you press **Quit**.
-
-A shift ends after 20 s out of the car, on a mission start, a character switch, a save load, or when the car is
-destroyed or gone.
+1. At the wheel, open the phone, open **Ober Driver**, press **Start**, close the phone.
+2. Take or decline the offer. Drive to the marker, stop beside the fare, then drive to the destination.
+3. The next offer follows until you end the shift in the app.
 
 ## Known issues
 
-- Markers or the route can jump once when a fare appears or the route changes.
-- Pathfinding: some fares cannot get into some vans and coupes, get stuck leaving a building, or cannot reach a
-  door up a slope or behind a fence and walk off instead. Seats fares cannot reach are remembered per model.
-- Fares only appear where other people are around; far from people, pickups go to places, not houses.
+- The Ober Driver tile sits behind the Settings tile on the phone.
+- Some fares cannot get into some vans and coupes.
+- Fares only appear where other people are around.
 
 ## Requirements
 
-- **VISE 0.5.0 or newer**, from [letilav0/VISE](https://github.com/letilav0/VISE/releases/latest).
+- **VISE 0.6.0 or newer**, from [letilav0/VISE](https://github.com/letilav0/VISE/releases/latest).
 - Game build 1.0.2.1.
 - Tested on Windows only.
 
@@ -53,9 +42,15 @@ destroyed or gone.
 1. Install VISE from the link above as its readme describes.
 2. Copy this repository's `scripts` folder over VISE's `scripts` folder.
 
-Uninstall: delete `scripts/ober_driver.luau`, `scripts/lib/ober_*.luau`, `scripts/media/ober_icon.png` and
-`scripts/.data/ober_driver.json`.
+Uninstall: delete `scripts/ober_driver.luau`, `scripts/lib/ober_*.luau`, `scripts/media/ober_*.png`,
+`scripts/media/Inter-LICENSE.txt` and `scripts/.data/ober_driver.json`.
 
-## License
+## Credits and licenses
 
-[MIT](LICENSE)
+- Ober Driver: [MIT](LICENSE).
+- The app's lettering and the icon use the **Inter** typeface by The Inter Project Authors
+  ([rsms/inter](https://github.com/rsms/inter)), under the SIL Open Font License 1.1
+  ([scripts/media/Inter-LICENSE.txt](scripts/media/Inter-LICENSE.txt)).
+- Drawing into the phone's own display follows the way Sylvester404's
+  [VICEHUSTLING](https://github.com/Sylvester404/VICEHUSTLING) showed.
+- Runs on [VISE](https://github.com/letilav0/VISE) by letilav0.

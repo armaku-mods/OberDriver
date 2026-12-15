@@ -47,7 +47,8 @@ local function release(id: number)
     call("PATH::_NAVMESH_CLEAR_REQUESTED_PATH", "i32->", id)
 end
 
--- "pending", "found" with the walk, or "none". The request is released once it is not pending.
+-- "pending", "found" with the walk, "nopath" (the search ended without one) or "none" (no answer). The request is
+-- released once it is not pending.
 function M.read(id: number): (string, Walk?)
     local q = queries[id]
     if q == nil then
@@ -59,6 +60,10 @@ function M.read(id: number): (string, Walk?)
     end
     local okf, found = call("PATH::_NAVMESH_REQUESTED_PATH_WAYPOINTS_FOUND", "i32->b", id)
     local okn, n = call("PATH::_NAVMESH_REQUESTED_PATH_NUM_WAYPOINTS", "i32->i32", id)
+    if ok and status == 1 and okf and found == false then
+        release(id)
+        return "nopath", nil
+    end
     if not (ok and status == 1 and okf and found and okn and type(n) == "number" and n > 0) then
         release(id)
         return "none", nil

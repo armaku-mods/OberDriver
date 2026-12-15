@@ -1,17 +1,20 @@
 --!strict
 -- Where fares wait and where they go: drop points of the map data (houses and places, each at the kerb of its
--- road), not one of the last ones. Every pick has to be reachable by car: the game's route planner (simulated
+-- road), fresh ones first. Every pick has to be reachable by car: the game's route planner (simulated
 -- routes, nothing shows on the map) has to find a route that ends at it without a long detour, and the route's
 -- length is the ride's length.
 
 local Drops = require("ober_drops")
+local U = require("ober_util")
 
 export type Point = { x: number, y: number, z: number }
 -- `front`: for a pickup at a place, the place itself (the kerb point is x, y, z); for a drop point its door.
 -- `door`: a house's door as the map data gives it, nil when that is only its mailbox (then `front` is a yard
--- point, a guess). `name` is for the log only.
+-- point, a guess). `yard`: a house without a door (its fare goes to a spot on the lot or behind it). `name` is for
+-- the log only.
+export type Yard = Drops.Yard
 export type Place = { name: string, x: number, y: number, z: number, front: Point?, door: Point?, home: boolean?,
-    area: number?, label: number? }
+    area: number?, label: number?, yard: Drops.Yard?, gate: Point? }
 
 local M = {}
 
@@ -29,12 +32,14 @@ end
 -- Node search flags (1 = any road): with 0 the search returned a highway node and none near an airport.
 local NODE_FLAGS = 1
 local RECENT_KEY = "ober_recent"
-local RECENT_MAX = 5
--- Pickups and destinations only keep off the same corner of the last few: with 15 x 250 m a town the player drives
--- in for a while ran out of them (1 of 99 pickups within 800 m left; 44 of 48 destinations of a 0.9 km ride, so a
--- seated fare got off again).
-local PICKUP_RECENT_RADIUS, PICKUP_RECENT_COUNT = 60, 5
-local DEST_RECENT_RADIUS, DEST_RECENT_COUNT = 100, 5
+-- Freshness, this game and save only, never a lock: each pickup offered and each drop-off marks its spot with the
+-- game time. A pickup near a mark (the same spot) and a destination near marks (the same part of town: a hot zone,
+-- hotter with each mark) are drawn less often, back to normal over one game day (~2 h of real time), and still
+-- drawn when too few others are left. Hard locks ran a town dry (15 x 250 m: 1 of 99 pickups left; a seated fare got
+-- off for want of a destination).
+local DAY = 24 * 60
+local SPOT_RADIUS, SPOT_HEAT = 60, 20
+local ZONE_RADIUS, ZONE_HEAT = 250, 3
 local AWAY_FROM_PICKUP = 400
 local DROP_END_MAX = 50
 -- Road distance over straight distance in towns is mostly 1.2-1.5.
@@ -202,21 +207,38 @@ function M.fare_spot(p: Place, last: boolean): Point?
     return nil
 end
 
--- The last pickups (kept across game starts) and destinations (this game and save only), so the same corners do not
--- come back soon.
-type Recent = { pickups: { Point }, dests: { Point } }
-local recent: Recent = { pickups = {}, dests = {} }
+type Mark = { x: number, y: number, z: number, t: number }
+local marks: { Mark } = {}
 
-local function points_of(v: any): { Point }
-    local out: { Point } = {}
-    if type(v) == "table" then
-        for _, p in v do
-            if type(p) == "table" and tonumber(p.x) and tonumber(p.y) then
-                table.insert(out, { x = tonumber(p.x) :: number, y = tonumber(p.y) :: number, z = tonumber(p.z) or 0 })
+-- 1 far from fresh marks, less the more marks lie within `radius` and the fresher they are; 0 for the very point of
+-- a mark within the game day (the same house twice within minutes, where few points fit the ring, 12-14). A search
+-- that finds nothing else goes on wider, freshness aside.
+local SAME_POINT = 5
+-- Also in a wider search, freshness aside (a ride offered to the very place the cab had just dropped its fare at).
+local function used_today(p: Point): boolean
+    for _, m in marks do
+        if U.game_minutes - m.t < DAY and distance(p, m) < SAME_POINT then
+            return true
+        end
+    end
+    return false
+end
+
+local function freshness(p: Point, radius: number, strength: number): number
+    local heat = 0
+    for _, m in marks do
+        local age = U.game_minutes - m.t
+        if age < DAY then
+            local d = distance(p, m)
+            if d < SAME_POINT then
+                return 0
+            end
+            if d < radius then
+                heat += 1 - age / DAY
             end
         end
     end
-    return out
+    return 1 / (1 + strength * heat)
 end
 
 -- Counts game starts (and script reloads): part of the random seed, so a fresh start does not repeat the last one
@@ -224,45 +246,21 @@ end
 M.session = 0
 local SESSION_KEY = "ober_session"
 
-function M.load_recent()
-    local ok, saved = pcall(vise.storage.get, RECENT_KEY)
-    if ok and type(saved) == "table" then
-        local t = saved :: any
-        recent = { pickups = points_of(t.pickups), dests = {} }
-    end
+function M.load_saved()
+    -- recent pickups were kept across games before 0.2.1
+    pcall(vise.storage.remove, RECENT_KEY)
     local oks, n = pcall(vise.storage.get, SESSION_KEY)
     M.session = (if oks and type(n) == "number" then n else 0) + 1
     pcall(vise.storage.set, SESSION_KEY, M.session)
     M.load_noroute()
 end
 
-local function remember(list: { Point }, p: Point)
-    table.insert(list, 1, { x = math.floor(p.x), y = math.floor(p.y), z = math.floor(p.z) })
-    while #list > RECENT_MAX do
-        table.remove(list)
-    end
+function M.mark(p: Point)
+    table.insert(marks, { x = p.x, y = p.y, z = p.z, t = U.game_minutes })
 end
 
-function M.remember_pickup(p: Point)
-    remember(recent.pickups, p)
-    pcall(vise.storage.set, RECENT_KEY, { pickups = recent.pickups })
-end
-
-function M.remember_dest(p: Point)
-    remember(recent.dests, p)
-end
-
-function M.forget_dests()
-    recent.dests = {}
-end
-
-local function is_recent(list: { Point }, p: Point, radius: number, count: number): boolean
-    for i = 1, math.min(count, #list) do
-        if distance(p, list[i]) < radius then
-            return true
-        end
-    end
-    return false
+function M.forget_marks()
+    marks = {}
 end
 
 -- Pickup search rounds, nearest first: the near rounds cover a town, the wide ones only serve a cab where nothing
@@ -327,6 +325,12 @@ function M.load_noroute()
     end
 end
 
+-- A pickup no destination search could start from (its stop plans only empty routes, seen at -4724,4122: drawn four
+-- times in two minutes, no offer): not drawn again this session.
+function M.skip(p: Point)
+    dead[key(p)] = true
+end
+
 local function mark_dead(p: Point)
     local k = key(p)
     dead[k] = true
@@ -337,33 +341,40 @@ local function mark_dead(p: Point)
     end
 end
 
--- Drop points (houses and places of the map data, at the kerb of a mainland road) in a ring, not recent and not
--- known to have no route, as places of the pick; `away` keeps them off a point (the pickup).
-local function drop_candidates(from: Point, lo: number, hi: number, count: number, list: { Point }, radius: number,
-    last: number, away: Point?, place_weight: number, home_weight: number?): ({ Place }, number)
-    local drops, total = Drops.sample(from, lo, hi, count, home_weight or 1, place_weight, function(d: Drops.Drop): boolean
-        return not dead[key(d)] and not is_recent(list, d, radius, last)
-            and (away == nil or distance(d, away :: Point) > AWAY_FROM_PICKUP)
-    end)
+-- Drop points (houses and places of the map data, at the kerb of a mainland road) in a ring, not known to have no
+-- route, fresh ones first (freshness by marks within `radius`, none with 0), as places of the pick; `away` keeps
+-- them off a point (the pickup). Also how many lay in the ring and how many were set aside as not fresh.
+local function drop_candidates(from: Point, lo: number, hi: number, count: number, radius: number, strength: number,
+    away: Point?, place_weight: number, home_weight: number?, with_door: boolean?): ({ Place }, number, number)
+    local drops, total, hot = Drops.sample(from, lo, hi, count, home_weight or 1, place_weight,
+        function(d: Drops.Drop): number
+            if dead[key(d)] or (away ~= nil and distance(d, away :: Point) <= AWAY_FROM_PICKUP)
+                or (with_door and d.pickup_only) then
+                return 0
+            end
+            return if radius > 0 then freshness(d, radius, strength) elseif used_today(d) then 0 else 1
+        end)
     local out: { Place } = {}
     for _, d in drops do
         table.insert(out, { name = d.name, x = d.x, y = d.y, z = d.z, front = door_of(d),
-            door = if d.home and not d.mailbox then d.door else nil, home = d.home, area = d.area, label = d.label })
+            door = if d.home and not d.mailbox then d.door else nil, home = d.home, area = d.area, label = d.label,
+            yard = d.yard, gate = d.gate })
     end
-    return out, total
+    return out, total, hot
 end
 
 -- Pickup candidates of one round: places weigh more (walkers there, whose outfit a spawned fare takes).
 local function pickups(from: Point, count: number, round: number): { Place }
     local r = PICKUP_ROUNDS[round]
-    local out, total = drop_candidates(from, r.min, r.max, count, recent.pickups, PICKUP_RECENT_RADIUS,
-        PICKUP_RECENT_COUNT, nil, 3, if with_homes then 1 else 0)
-    log(string.format("pickup search (%d-%d m): %d of %d", r.min, r.max, #out, total))
+    local out, total, hot = drop_candidates(from, r.min, r.max, count, SPOT_RADIUS, SPOT_HEAT, nil, 3,
+        if with_homes then 1 else 0)
+    log(string.format("pickup search (%d-%d m): %d of %d (%d drawn not fresh)", r.min, r.max, #out, total, hot))
     return out
 end
 
 -- Destination candidates for a ride of about `wish` metres by road: drop points at a straight distance that fits,
--- not near the pickup or a recent destination. `wide`: any straight distance from WIDE_MIN on, recent ones too.
+-- not near the pickup, fresh parts of town first, never one without a door to go in by (at a mailbox the fare
+-- walked off down the street). `wide`: any straight distance from WIDE_MIN on, freshness aside.
 local WIDE_MIN, WIDE_MAX = 300, 3000
 local function destinations(from: Point, wish: number, pickup: Point?, count: number, skip: { [string]: boolean },
     wide: boolean): { Place }
@@ -371,8 +382,8 @@ local function destinations(from: Point, wish: number, pickup: Point?, count: nu
     if wide then
         lo, hi = WIDE_MIN, math.max(WIDE_MAX, hi)
     end
-    local fit, total = drop_candidates(from, lo, hi, count * 2, if wide then {} else recent.dests,
-        DEST_RECENT_RADIUS, DEST_RECENT_COUNT, pickup, 1)
+    local fit, total, hot = drop_candidates(from, lo, hi, count * 2, if wide then 0 else ZONE_RADIUS, ZONE_HEAT,
+        pickup, 1, 1, true)
     local out: { Place } = {}
     for _, p in fit do
         local key = string.format("%d,%d", math.floor(p.x), math.floor(p.y))
@@ -381,8 +392,8 @@ local function destinations(from: Point, wish: number, pickup: Point?, count: nu
             table.insert(out, p)
         end
     end
-    log(string.format("destination search%s: %d drop points fit %.1f km, %d taken", if wide then " (wider)" else "",
-        total, wish / 1000, #out))
+    log(string.format("destination search%s: %d drop points fit %.1f km, %d taken (%d drawn not fresh)",
+        if wide then " (wider)" else "", total, wish / 1000, #out, hot))
     return out
 end
 
@@ -460,7 +471,8 @@ local function measure(pr: Probe, from: Point)
     if #pts >= 2 then
         local a, b = pts[1], pts[#pts]
         local e = if distance(a, from) > distance(b, from) then a else b
-        pr.end_gap = distance(e, pr.p)
+        -- a stop on a lane or lot: the route ends at its gate
+        pr.end_gap = distance(e, pr.p.gate or pr.p)
     end
 end
 
@@ -511,7 +523,8 @@ export type Choice = {
 }
 
 local function choice(what: string, from: Point, o: Options): Choice
-    local starts = start_nodes(from)
+    -- from a stop on a lane or lot (no route plans from there): its gate
+    local starts = start_nodes((from :: any).gate or from)
     return { what = what, from = from, start = starts[1], starts = starts, start_i = 1, ring_i = 1, start_ok = false,
         start_empty = {}, retried = {}, o = o, round = 0, list = {}, next_i = 1, probes = {}, best = nil, best_len = 0,
         seen = {}, result = nil, length = nil, done = false }
@@ -554,16 +567,18 @@ function M.pickup_choice(from: Point, homes: boolean): Choice
         log("no outfit donor yet: pickups at places only")
     end
     -- the player drives a pickup's route, so its length alone counts, not how far it strays from the straight line
+    local function refill(round: number): { Place }
+        return pickups(from, PICKUPS_PER_ROUND, round)
+    end
+    local function hi_of(round: number): number
+        return PICKUP_ROUNDS[round].route
+    end
     return choice("pickup", from, { lo = 0, hi = math.huge, wish = 500, ratio_max = math.huge, end_max = 150,
-        rounds = #PICKUP_ROUNDS, blind_pick = false, best_first = true, refill = function(round: number): { Place }
-            return pickups(from, PICKUPS_PER_ROUND, round)
-        end, hi_of = function(round: number): number
-            return PICKUP_ROUNDS[round].route
-        end })
+        rounds = #PICKUP_ROUNDS, blind_pick = false, best_first = true, refill = refill, hi_of = hi_of })
 end
 
 -- The destination: a drop point whose route from `from` is lo..hi long, else the one closest to `wish`; none when no
--- candidate has a route. `wide`: candidates at any distance, recent ones too, and the first round with a route ends it.
+-- candidate has a route. `wide`: candidates at any distance, freshness aside, and the first round with a route ends it.
 function M.destination_choice(from: Point, wish: number, pickup: Point?, lo: number, hi: number, wide: boolean?): Choice
     local skip: { [string]: boolean } = {}
     local w = wide == true
@@ -578,11 +593,12 @@ local function judge(c: Choice, pr: Probe): boolean
     local p = pr.p
     local straight = distance(p, c.from)
     if pr.state ~= "ok" then
-        log(string.format("%s candidate %s: no route (%.1f km straight)", c.what, p.name, straight / 1000))
+        log(string.format("%s candidate %s at %.0f %.0f: no route (%.1f km straight)", c.what, p.name, p.x, p.y,
+            straight / 1000))
         return false
     end
-    log(string.format("%s candidate %s: route %.1f km (straight %.1f km, ends %.0f m from it)", c.what,
-        p.name, pr.len / 1000, straight / 1000, pr.end_gap))
+    log(string.format("%s candidate %s at %.0f %.0f: route %.1f km (straight %.1f km, ends %.0f m from it)", c.what,
+        p.name, p.x, p.y, pr.len / 1000, straight / 1000, pr.end_gap))
     -- a route that loads empty goes nowhere (seen for places off the road network: a cell tower, a bank 3 km out)
     if pr.len <= 0 then
         log(string.format("  empty route to %.1f %.1f %.1f from %.1f %.1f %.1f", p.x, p.y, p.z, c.start.x, c.start.y,
@@ -693,7 +709,8 @@ function M.choose_tick(c: Choice, dt: number)
             continue
         end
         local s = c.start
-        local ok, id = call("PATH::_SIMULATED_ROUTE_CREATE", "v3,v3->i32", s.x, s.y, s.z, p.x, p.y, p.z)
+        local q = p.gate or p
+        local ok, id = call("PATH::_SIMULATED_ROUTE_CREATE", "v3,v3->i32", s.x, s.y, s.z, q.x, q.y, q.z)
         local pid: number? = if ok and type(id) == "number" and id ~= -1 then id else nil
         if pid ~= nil then
             live[pid] = true

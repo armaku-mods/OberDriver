@@ -46,9 +46,10 @@ end
 local OBJECTIVE_SECONDS = 7
 M.title_until = 0
 M.pending_text = nil :: string?
+local pending_seconds: number? = nil
 local objective_clear_at: number? = nil
 
-local function show_objective(text: string)
+local function show_objective(text: string, seconds: number?)
     objective_slot = 3 - objective_slot
     local label = OBJECTIVE_LABELS[objective_slot]
     local okl, set = call("VISE::_SET_TEXT_LABEL", "u32,str->b", label, text)
@@ -64,16 +65,28 @@ local function show_objective(text: string)
     call("UILOG::UILOG_SET_CACHED_OBJECTIVE", "u64->", words)
     call("UILOG::_UILOG_PRINT_CACHED_OBJECTIVE", "i32->", 0)
     labels_clear_at = nil
-    objective_clear_at = M.clock + OBJECTIVE_SECONDS
+    objective_clear_at = M.clock + (seconds or OBJECTIVE_SECONDS)
 end
 
--- The objective line shows one text for a few seconds, never while the pink title is up.
-local function objective(text: string)
+-- The objective line shows one text for a few seconds (`seconds`, else OBJECTIVE_SECONDS), never while the pink
+-- title is up: then `pending_text` holds it until the title is gone.
+local function objective(text: string, seconds: number?)
     if M.clock < M.title_until then
         M.pending_text = text
+        pending_seconds = seconds
     else
         M.pending_text = nil
-        show_objective(text)
+        show_objective(text, seconds)
+    end
+end
+
+-- The objective line off at once (and a text still waiting for the title dropped).
+local function clear_objective()
+    M.pending_text = nil
+    if objective_clear_at ~= nil then
+        objective_clear_at = nil
+        call("UILOG::_CLEAR_CACHED_OBJECTIVE", "->")
+        labels_clear_at = M.clock + 2
     end
 end
 
@@ -84,7 +97,7 @@ local function objective_tick()
     if M.pending_text ~= nil and M.clock >= M.title_until then
         local text = M.pending_text :: string
         M.pending_text = nil
-        show_objective(text)
+        show_objective(text, pending_seconds)
     end
     if objective_clear_at ~= nil and M.clock >= (objective_clear_at :: number) then
         objective_clear_at = nil
@@ -103,9 +116,9 @@ local function hud(kind: number, text: string, seconds: number)
     end
 end
 
-local function say(text: string)
+local function say(text: string, seconds: number?)
     log(text)
-    objective(text)
+    objective(text, seconds)
 end
 
 local function handle_buffer(handle: string): buffer
@@ -117,6 +130,30 @@ end
 local function distance(a: Point, b: Point): number
     local dx, dy = a.x - b.x, a.y - b.y
     return math.sqrt(dx * dx + dy * dy)
+end
+
+-- Game minutes since the script loaded, from the game's clock (read every few seconds; a day turning over, or a
+-- night slept through, counts on). A game day lasts about 2 h of real time (5000 ms a game minute by the game,
+-- about 7 s measured, 12-13).
+M.game_minutes = 0
+local last_minute: number? = nil
+local game_clock_at = 0
+
+local function game_clock_tick()
+    if M.clock < game_clock_at then
+        return
+    end
+    game_clock_at = M.clock + 5
+    local okh, h = call("CLOCK::GET_CLOCK_HOURS", "->i32")
+    local okm, m = call("CLOCK::GET_CLOCK_MINUTES", "->i32")
+    if not (okh and okm and type(h) == "number" and type(m) == "number") then
+        return
+    end
+    local now = h * 60 + m
+    if last_minute ~= nil then
+        M.game_minutes += (now - (last_minute :: number)) % 1440
+    end
+    last_minute = now
 end
 
 local function position(entity: string): Point?
@@ -141,12 +178,20 @@ local function model_of(entity: string): string?
     return if ok then model :: string else nil
 end
 
+-- The pause menu or the map is open. The flags are a byte of bits (0, 1, 2 and 7 from different sources), not a bool:
+-- the game's scripts test bits 0-1 (& 3).
+local function paused(): boolean
+    local ok, flags = call("MISC::_GET_PAUSE_STATE_FLAGS", "->i32")
+    return ok and type(flags) == "number" and bit32.band(flags, 3) ~= 0
+end
 
 M.call = call
 M.log = log
+M.paused = paused
 M.clear_labels = clear_labels
 M.objective = objective
 M.objective_tick = objective_tick
+M.clear_objective = clear_objective
 M.hud = hud
 M.say = say
 M.handle_buffer = handle_buffer
@@ -155,5 +200,6 @@ M.position = position
 M.speed = speed
 M.exists = exists
 M.model_of = model_of
+M.game_clock_tick = game_clock_tick
 
 return M

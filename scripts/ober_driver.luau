@@ -17,6 +17,8 @@ local Marks = require("ober_marks")
 local Fare = require("ober_fare")
 local Voice = require("ober_voice")
 local Donor = require("ober_donor")
+local Doors = require("ober_doors")
+local Prompt = require("ober_prompt")
 
 local call, log, say = U.call, U.log, U.say
 
@@ -164,6 +166,11 @@ local function guard_tick()
     if mission ~= mission_was then
         mission_was = mission
         log("mission flag " .. (if mission then "on" else "off"))
+        if mission then
+            Marks.mission_started()
+        else
+            Marks.mission_over()
+        end
     end
     if mission then
         go_offline("a mission started", Ride.offline_text())
@@ -189,32 +196,61 @@ App.init({
     closed = phone_closed,
 })
 
+-- How long a game day lasts in real time (for keeping places fresh by game hours): the game's clock in the log.
+local CLOCK_EVERY = 120
+local clock_log_at = 0
+local function clock_tick()
+    if U.clock < clock_log_at then
+        return
+    end
+    clock_log_at = U.clock + CLOCK_EVERY
+    local okd, day = call("CLOCK::GET_CLOCK_DAY_OF_MONTH", "->i32")
+    local okh, h = call("CLOCK::GET_CLOCK_HOURS", "->i32")
+    local okm, m = call("CLOCK::GET_CLOCK_MINUTES", "->i32")
+    local okp, ms = call("CLOCK::GET_MILLISECONDS_PER_GAME_MINUTE", "->i32")
+    log(string.format("game clock: day %s %s:%s, %s ms per game minute", if okd then tostring(day) else "?",
+        if okh then string.format("%02d", h) else "?", if okm then string.format("%02d", m) else "?",
+        if okp then tostring(ms) else "?"))
+end
+
 vise.on_tick(function(dt)
     if not vise.native.available() then
         return
     end
-    U.clock += dt
+    -- Paused (pause menu, map): the world stands, so do our clock and the ride's, fare's and doors' logic (in the map
+    -- a seat check read "not sitting" every 2 s and sent the seated fare round to another seat, session 53); an
+    -- offer holds itself.
+    local held = U.paused()
+    if not held then
+        U.clock += dt
+    end
     if not labels_ready then
         -- a reload may leave our last line standing
         labels_ready = true
         call("UILOG::_CLEAR_CACHED_OBJECTIVE", "->")
         U.clear_labels()
-        Marks.reset()
+        Marks.reset(on_mission())
     end
     GameUI.update()
+    clock_tick()
+    U.game_clock_tick()
     if Stats.tick() then
         -- after a save load the shift is always off
         go_offline("a save was loaded", nil)
-        Pick.forget_dests()
+        Pick.forget_marks()
     end
     guard_tick()
     U.objective_tick()
     App.tick()
     ready_tick(dt)
-    Ride.shift_tick(dt)
+    Ride.shift_tick(if held then 0 else dt)
+    if held then
+        return
+    end
     Fare.tick(dt)
     Voice.tick()
     Ride.ride_tick(dt)
+    Doors.tick(dt)
 end)
 
 vise.on_unload(function(_reason)
@@ -223,10 +259,12 @@ vise.on_unload(function(_reason)
     pcall(Marks.clear_all)
     pcall(Voice.clear)
     pcall(Fare.let_all_go)
+    pcall(Doors.release)
+    pcall(Prompt.clear)
     pcall(Donor.release)
     pcall(U.clear_labels)
     App.unload()
 end)
 
-Pick.load_recent()
+Pick.load_saved()
 vise.log(string.format("ober: loaded, session %d", Pick.session))

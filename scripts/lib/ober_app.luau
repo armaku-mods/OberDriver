@@ -5,6 +5,7 @@
 local U = require("ober_util")
 local Text = require("ober_text")
 local Stats = require("ober_stats")
+local Screen = require("ober_screen")
 
 local call, log = U.call, U.log
 
@@ -164,6 +165,41 @@ local function button_words(): string
     return Text.get(if hooks.ready() then Text.QUIT else Text.START)
 end
 
+-- The two rows hold a block each, a title in capitals and one figure a line ("~n~"; a row grows with its text; two
+-- figures on a line wrapped mid-figure): the game day's rides, and the save's totals and records. Words from the
+-- game's own texts. The row is plain text: "~b~" showed as "<b>".
+local function block(title: string, lines: { string }): string
+    return Text.capitals(title) .. "~n~" .. table.concat(lines, "~n~")
+end
+
+local function line(label: Text.Label, value: string): string
+    return string.format("%s: %s", Text.get(label), value)
+end
+
+local function today_words(): string
+    local rides, money = Stats.today()
+    return block(Text.get(Text.TODAY), {
+        line(Text.JOBS_DONE, tostring(rides)),
+        line(Text.EARNINGS, Text.money(money)),
+    })
+end
+
+local function overview_words(): string
+    local s = Stats.now
+    local lines = {
+        line(Text.JOBS_DONE, tostring(s.rides)),
+        line(Text.EARNINGS, Text.money(s.money)),
+        line(Text.DISTANCE_TRAVELED, Text.distance(s.meters)),
+        line(Text.WINNING_STREAK, tostring(s.best)),
+    }
+    local top = Stats.top_area()
+    local area = if top ~= 0 then Text.words_of(top) else nil
+    if area ~= nil then
+        table.insert(lines, line(Text.MOST_VISITED, area))
+    end
+    return block(Text.get(Text.OVERVIEW), lines)
+end
+
 local function set_words(label: number, words: string)
     call("VISE::_SET_TEXT_LABEL", "u32,str->b", label, words)
 end
@@ -213,14 +249,14 @@ local function set_screen_ours(on: boolean)
         set_words(LBL_HEAD, Text.TITLE)
         set_words(LBL_HEAD_2, Text.TITLE)
         set_words(LBL_SUB, status_words())
-        local s = Stats.now
-        set_words(LBL_ROW0, string.format("%s: %d", Text.get(Text.JOBS_DONE), s.rides))
-        set_words(LBL_ROW1, string.format("%s: %s · %s", Text.get(Text.EARNINGS), Text.money(s.money),
-            Text.distance(s.meters)))
+        set_words(LBL_ROW0, today_words())
+        set_words(LBL_ROW1, overview_words())
         set_words(LBL_SECTION, Text.get(Text.STATUS))
         set_words(LBL_ROW2, button_words())
         avatars_ours(true)
+        Screen.show(true, hooks.ready())
     elseif screen_ours then
+        Screen.show(false, hooks.ready())
         live_restore()
         local phone = gameui_phone()
         if phone ~= nil and phone.label_rows ~= nil then
@@ -348,10 +384,12 @@ local function phone_tick()
         -- A press in our screen: taken from the queue, so the Settings script does not act on it.
         call("UIEVENTS::EVENTS_UI_POP_MESSAGE", "u32->", PHONE_CHANNEL)
         log(string.format("our screen: press on row %d (%08X)", our_row, arg))
-        if our_row == ROW_STATUS then
+        -- drawn into the phone (ober_screen) the screen has one button: any press is it
+        if our_row == ROW_STATUS or Screen.available() then
             hooks.toggle()
             -- The open screen keeps the words it was built with; the live fields get the new ones. If that fails
             -- the phone goes away instead, so the next open shows the new state.
+            Screen.show(true, hooks.ready())
             local live = live_set(LBL_SUB, LBL_SUB_ALT, status_words())
             live = live_set(LBL_ROW2, LBL_ROW2_ALT, button_words()) and live
             if not live then
@@ -371,10 +409,12 @@ function M.tick()
     lock_tick()
     phone_tick()
     close_tick()
+    Screen.tick()
 end
 
 function M.unload()
     pcall(set_screen_ours, false)
+    pcall(Screen.unload)
 end
 
 return M
