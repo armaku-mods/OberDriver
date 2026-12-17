@@ -3,6 +3,7 @@
 -- set filled by ENTITY::_GET_ENTITIES_NEAR_POINT, each item turned into a ped by MISC::_GET_PED_FROM_INDEXED_ITEM.
 
 local H = require("vise_helpers")
+local Passers = require("ober_passers")
 
 local M = {}
 
@@ -116,8 +117,16 @@ function M.describe(ped: string): string
         tostring(flag("ENTITY::IS_ENTITY_A_MISSION_ENTITY", "h->b", ped)))
 end
 
-function M.closest(x: number, y: number, z: number, radius: number): string?
-    return M.walkers(x, y, z, radius)[1]
+-- The nearest ordinary passer-by, whose model and clothes a fare may have: nobody at work, no police, no gang (33 of 178
+-- fares had come in a worker's or policeman's clothes). `cars`: also someone in a vehicle.
+function M.passer_by(x: number, y: number, z: number, radius: number, cars: boolean?): string?
+    for _, ped in M.walkers(x, y, z, radius, cars) do
+        local ok, model = pcall(vise.native.call, "ENTITY::GET_ENTITY_MODEL", "h->u64", ped)
+        if ok and Passers[model :: string] then
+            return ped
+        end
+    end
+    return nil
 end
 
 -- Vehicles within `radius` (type 2, VISE's cookbook).

@@ -240,6 +240,16 @@ function M.away(the_cab: string?)
     end
 end
 
+-- The route off, the point on the map stays with its target: the cab has stopped for the fare.
+function M.end_route()
+    if ride ~= nil then
+        (ride :: Target).no_route = true
+        if cab == nil then
+            stop_route()
+        end
+    end
+end
+
 -- The current target off (the second point stays).
 function M.clear()
     ride = nil
@@ -270,7 +280,7 @@ function M.tick(dt: number)
     end
     call("MAP::SET_BLIP_COORDS", "i32,v3->b", blip, p.x, p.y, p.z)
     since_route += dt
-    if since_route > REROUTE_EVERY and (routed == nil or distance(routed :: Point, p) > REROUTE_M) then
+    if not t.no_route and since_route > REROUTE_EVERY and (routed == nil or distance(routed :: Point, p) > REROUTE_M) then
         route(p)
     end
 end

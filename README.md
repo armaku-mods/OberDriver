@@ -2,7 +2,7 @@
 
 # Ober Driver
 
-**v0.3.0.** A ride-hailing job on the phone: start a shift in the Ober Driver app and drive fares in almost any
+**v0.4.0.** A ride-hailing job on the phone: start a shift in the Ober Driver app and drive fares in almost any
 vehicle.
 
 This started as a revival of the old taxi job. A ride-hailing app suits today better, so it became Ober.
@@ -12,10 +12,11 @@ This started as a revival of the old taxi job. A ride-hailing app suits today be
 - **Own Ober Driver app** on the phone: today's earnings, your totals and records, one button to start or end a
   shift.
 - **Ride offers** with pickup and destination: accept or decline.
-- **2,280 pickup and drop-off points:** 1,614 houses and 666 places (shops, bars, clubs, offices and more).
+- **1,376 pickup and drop-off points** all over the map: 480 houses and 896 places (shops, bars, clubs, offices and
+  more).
 - **Fares that act like people in the game:** they wait outside or come out of the door, find their way to your car
   and back home, talk to you and react to what happens around them.
-- **Mixed rides** from 0.8 to 5.5 km, with route, map marks and turn indicators above the minimap, like a mission.
+- **Mixed rides** from 0.5 to 7 km, with route, map marks and turn indicators above the minimap, like a mission.
 - **Pay and tips** for a quick and careful ride, to your BuckMe account or in cash.
 - **Stats per save:** totals, today's rides, best run of rides in a row, most visited area.
 
@@ -25,10 +26,11 @@ This started as a revival of the old taxi job. A ride-hailing app suits today be
 2. Take or decline the offer. Drive to the marker, stop beside the fare, then drive to the destination.
 3. The next offer follows until you end the shift in the app.
 
+Stay near your car: leave it for too long and you lose the ride, walk too far away and your shift ends.
+
 ## Known issues
 
 - The Ober Driver tile sits behind the Settings tile on the phone.
-- Some fares cannot get into some vans and coupes.
 - Fares only appear where other people are around.
 
 ## Requirements
@@ -51,6 +53,8 @@ Uninstall: delete `scripts/ober_driver.luau`, `scripts/lib/ober_*.luau`, `script
 - The app's lettering and the icon use the **Inter** typeface by The Inter Project Authors
   ([rsms/inter](https://github.com/rsms/inter)), under the SIL Open Font License 1.1
   ([scripts/media/Inter-LICENSE.txt](scripts/media/Inter-LICENSE.txt)).
+- Some place positions: [gtadb.org](https://gtadb.org) and all contributors,
+  [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
 - Drawing into the phone's own display follows the way Sylvester404's
   [VICEHUSTLING](https://github.com/Sylvester404/VICEHUSTLING) showed.
 - Runs on [VISE](https://github.com/letilav0/VISE) by letilav0.

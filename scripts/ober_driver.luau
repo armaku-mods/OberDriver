@@ -1,7 +1,7 @@
 --!strict
 -- Ober Driver: drive fares in any road vehicle. The Ober phone app sets the driver ready or signed out. Ready: once
 -- the phone closes, at the wheel of a car, the shift starts (the title at once, the first fare a few seconds later)
--- and goes on fare after fare until the driver signs out, leaves the car too long, a mission starts, the other
+-- and goes on fare after fare until the driver signs out, leaves the cab for good, a mission starts, the other
 -- protagonist takes over or a save is loaded.
 
 local H = require("vise_helpers")
@@ -19,19 +19,21 @@ local Voice = require("ober_voice")
 local Donor = require("ober_donor")
 local Doors = require("ober_doors")
 local Prompt = require("ober_prompt")
+local Line = require("ober_line")
+local Seat = require("ober_seat")
 
-local call, log, say = U.call, U.log, U.say
+local call, log = U.call, U.log
 
--- Ready and out of the car this long (a petrol stop fits): signed out, the shift ends. During a shift only its own
--- car counts, the one the fare sits in.
-local OUT_OF_CAR_LIMIT = 20
+-- "Get back in the vehicle" shows this long after getting out, and again before the limit (Ride.patience): the last
+-- seconds, or from this share of the distance on.
+local BACK_SECONDS, BACK_SHARE = 20, 0.7
 
 local ready = false
 -- nil while ready waits for the phone to close
 local start_at: number? = nil
 local had_shift = false
-local out_of_car = 0
-local labels_ready = false
+local was_out = false
+local marks_ready = false
 local logged_vehicle: string? = nil
 
 local function on_mission(): boolean
@@ -77,7 +79,7 @@ local function toggle_ready()
     if not ready then
         local why = refusal()
         if why ~= nil then
-            say(why)
+            Line.note(why)
             return
         end
     end
@@ -97,52 +99,68 @@ local function phone_closed()
 end
 
 -- Signed out: shift, fare and ready state; `text` is said only when something was running.
-local function go_offline(why: string, text: string?)
+local function go_offline(why: string, text: string?, failed: boolean?)
     if not (ready or Ride.busy()) then
         return
     end
     ready = false
     start_at = nil
-    out_of_car = 0
     log("signed out: " .. why)
     if Ride.busy() then
-        Ride.stop_shift(text)
+        Ride.stop_shift(text, failed)
     elseif text ~= nil then
-        say(text)
+        Line.note(text)
     end
 end
 
-local function ready_tick(dt: number)
-    if ready then
-        if Ride.in_own_car() then
-            if out_of_car > 0 then
-                log(string.format("back in the car after %.1f s", out_of_car))
-                if Ride.fare_aboard() then
-                    Voice.say(H.player_ped(), Voice.DRIVER_BACK, 0.5)
-                end
-            end
-            out_of_car = 0
-        else
-            if out_of_car == 0 then
-                log("out of the car")
-                say(Text.get(Text.GET_BACK_IN))
-            end
-            out_of_car += dt
-        end
-        if out_of_car > OUT_OF_CAR_LIMIT then
-            out_of_car = 0
-            local was_busy = Ride.busy()
-            ready = false
-            start_at = nil
-            log("signed out: out of the car too long")
-            if was_busy then
-                Ride.stop_shift(Ride.offline_text(), true)
-            else
-                say(Ride.offline_text())
-            end
-            return
-        end
+-- Out of the cab: the line asks the driver back; away too long or too far, the ride is lost, and without one the shift.
+-- A shift's own car counts, else any.
+local function seat_tick(dt: number)
+    local cab = Ride.cab()
+    local before = Seat.out
+    Seat.tick(cab, dt)
+    if not ready then
+        was_out = false
+        Line.off("seat")
+        return
     end
+    if Seat.inside then
+        if was_out then
+            was_out = false
+            log(string.format("back in the car after %.1f s", before))
+            Line.off("seat")
+            Ride.back()
+        end
+        return
+    end
+    if not was_out then
+        was_out = true
+        Line.off("leg")
+        log("out of the car")
+    end
+    local seconds, metres = Ride.patience()
+    local ped = H.player_ped()
+    local at, car = if ped ~= nil then U.position(ped) else nil, if cab ~= nil then U.position(cab) else nil
+    local far = if at ~= nil and car ~= nil then U.distance(at, car) else 0
+    if Seat.out > seconds or far > metres then
+        local why = string.format("%.0f s out of the car, %.0f m from it", Seat.out, far)
+        if Ride.on_ride() and far <= Ride.WAITS_METRES then
+            log("ride lost: " .. why)
+            Seat.out = 0
+            Ride.lose_ride()
+        else
+            go_offline(why, Text.get(Text.SIGNED_OUT), true)
+        end
+        return
+    end
+    if Seat.out < BACK_SECONDS or Seat.out > seconds - BACK_SECONDS or far > metres * BACK_SHARE then
+        Line.set("seat", Text.get(if cab ~= nil then Text.GET_BACK_IN else Text.DRIVER_SEAT))
+    else
+        Line.off("seat")
+    end
+end
+
+local function ready_tick()
     local on_shift = Ride.on_shift()
     if had_shift and not on_shift and ready then
         start_at = U.clock
@@ -224,11 +242,8 @@ vise.on_tick(function(dt)
     if not held then
         U.clock += dt
     end
-    if not labels_ready then
-        -- a reload may leave our last line standing
-        labels_ready = true
-        call("UILOG::_CLEAR_CACHED_OBJECTIVE", "->")
-        U.clear_labels()
+    if not marks_ready then
+        marks_ready = true
         Marks.reset(on_mission())
     end
     GameUI.update()
@@ -240,9 +255,9 @@ vise.on_tick(function(dt)
         Pick.forget_marks()
     end
     guard_tick()
-    U.objective_tick()
     App.tick()
-    ready_tick(dt)
+    seat_tick(if held then 0 else dt)
+    ready_tick()
     Ride.shift_tick(if held then 0 else dt)
     if held then
         return
@@ -251,6 +266,7 @@ vise.on_tick(function(dt)
     Voice.tick()
     Ride.ride_tick(dt)
     Doors.tick(dt)
+    Line.tick(dt)
 end)
 
 vise.on_unload(function(_reason)
@@ -262,7 +278,7 @@ vise.on_unload(function(_reason)
     pcall(Doors.release)
     pcall(Prompt.clear)
     pcall(Donor.release)
-    pcall(U.clear_labels)
+    pcall(Line.unload)
     App.unload()
 end)
 

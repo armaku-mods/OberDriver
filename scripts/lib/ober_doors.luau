@@ -2,6 +2,7 @@
 -- The game's door objects: a survey for the log around a pickup's or drop-off's door (near first, then wider,
 -- spread over ticks), and the door a fare goes in by (found, unlocked, opened and shut again). Headings are in
 -- radians (GET_ENTITY_HEADING here).
+local H = require("vise_helpers")
 local U = require("ober_util")
 
 local call, log, position, distance, exists = U.call, U.log, U.position, U.distance, U.exists
@@ -10,7 +11,7 @@ type Point = { x: number, y: number, z: number }
 export type Door = { id: string?, ent: string, d: number, p: Point, model: string, heading: number, locked: boolean?,
     ratio: number?, front: number, back: number }
 type Scan = { what: string, at: Point, stage: number, n: number, i: number, doors: { Door } }
-type Watch = { id: string, t: number, unlocked: boolean }
+type Watch = { id: string, t: number, unlocked: boolean, at: Point, seen: boolean }
 
 local M = {}
 
@@ -23,6 +24,9 @@ local SHOWN = 8
 local OBJECTS = 3 -- the entity type _GET_ENTITIES_NEAR_POINT lists objects by
 local SIDE = 1.2
 local WATCH_AFTER = 4
+-- A door we unlocked is shut while the player is not in the doorway, and locked again only with them this far off:
+-- they may have followed the fare in (user, 12-16).
+local DOORWAY, LOCK_AWAY = 4, 40
 local NONE = "0x" .. string.rep("0", 16)
 
 local sets: { [string]: string } = {}
@@ -77,6 +81,26 @@ end
 function M.ratio(id: string): number?
     local ok, r = call("OBJECT::_GET_DOOR_OPEN_RATIO", "u64->f32", id)
     return if ok and type(r) == "number" then r else nil
+end
+
+-- A door's state in words, for the log. "locked" reads false while the game has the door released (its shops release
+-- theirs only with the player near: locked again behind a cab that drove off, 12-16).
+function M.facts(id: string, at: Point): string
+    local out = { id }
+    for _, f in { { "locked", "OBJECT::_IS_LOCKED_DOOR" }, { "released", "OBJECT::_GET_ARE_DOOR_UNLOCK_OVERRIDE_SET" },
+        { "barred", "OBJECT::_IS_BARRED_DOOR" }, { "stuck", "OBJECT::_IS_STUCK_DOOR" },
+        { "broken", "OBJECT::_IS_BROKEN_DOOR" }, { "loaded", "OBJECT::DOOR_SYSTEM_GET_IS_PHYSICS_LOADED" } } do
+        local ok, yes = call(f[2], "u64->b", id)
+        table.insert(out, string.format("%s %s", f[1], if ok then tostring(yes) else "?"))
+    end
+    local r = M.ratio(id)
+    table.insert(out, if r ~= nil then string.format("ratio %.2f", r) else "ratio ?")
+    local inner = interior_at(at.x, at.y, at.z + 1)
+    if inner > 0 then
+        local ok, ready = call("INTERIOR::IS_INTERIOR_READY", "i32->b", inner)
+        table.insert(out, string.format("interior %d ready %s", inner, if ok then tostring(ready) else "?"))
+    end
+    return table.concat(out, ", ")
 end
 
 -- _GET_DOOR_FROM_ENTITY faults on an object that is not a door, so only a door prop is asked; it also registers
@@ -230,33 +254,54 @@ function M.unlock(id: string): boolean
     return M.locked(id) == false
 end
 
+-- Back to the game: our request goes and its own lock counts again; a door it does not lock by itself is locked by ours.
+function M.hand_back(id: string)
+    call("OBJECT::_CLEAR_DOOR_FLAGS_REQUEST", "u64,b->", id, true)
+    if M.locked(id) ~= true then
+        call("OBJECT::_REQUEST_SET_DOOR_FLAGS", "u64,b,i32,i32,i32->", id, true, 1, 1, 0)
+    end
+end
+
 function M.open(id: string, ratio: number)
     call("OBJECT::_SET_DOOR_OPEN_RATIO", "u64,f32,b,i32->", id, ratio, false, 2)
 end
 
--- After a fare went in: a few seconds on, the door's state in the log, shut if still open, locked again if we
--- unlocked it.
-function M.after(id: string, unlocked: boolean)
-    table.insert(watched, { id = id, t = 0, unlocked = unlocked })
+-- After a fare went in by the door at `at`: a few seconds on, the door's state in the log, shut if still open; locked
+-- again if we unlocked it, once the player is LOCK_AWAY from it.
+function M.after(id: string, unlocked: boolean, at: Point)
+    table.insert(watched, { id = id, t = 0, unlocked = unlocked, at = at, seen = false })
+end
+
+local function shut(id: string): boolean
+    local r = M.ratio(id)
+    if r == nil or math.abs(r :: number) < 0.05 then
+        return false
+    end
+    M.open(id, 0)
+    return true
 end
 
 local function watch_tick(dt: number)
     for i = #watched, 1, -1 do
         local w = watched[i]
         w.t += dt
-        if w.t >= WATCH_AFTER then
-            table.remove(watched, i)
+        local ped = H.player_ped()
+        local player = if ped ~= nil then position(ped) else nil
+        local off = if player ~= nil then distance(player :: Point, w.at) else 0
+        if w.t >= WATCH_AFTER and not w.seen and off > DOORWAY then
+            w.seen = true
             local r = M.ratio(w.id)
-            local shut = r == nil or math.abs(r :: number) < 0.05
-            if not shut then
-                M.open(w.id, 0)
-            end
+            log(string.format("door %s %.0f s after: ratio %s%s", w.id, w.t,
+                if r ~= nil then string.format("%.2f", r :: number) else "?", if shut(w.id) then ", shut by us" else ""))
+        end
+        if w.seen and (not w.unlocked or off > LOCK_AWAY) then
+            table.remove(watched, i)
             if w.unlocked then
-                call("OBJECT::_REQUEST_SET_DOOR_FLAGS", "u64,b,i32,i32,i32->", w.id, true, 1, 1, 0)
+                shut(w.id)
+                M.hand_back(w.id)
+                log(string.format("door %s locked again %.0f s after, player %.0f m off: %s", w.id, w.t, off,
+                    tostring(M.locked(w.id))))
             end
-            log(string.format("door %s %.0f s after: ratio %s%s%s", w.id, w.t,
-                if r ~= nil then string.format("%.2f", r :: number) else "?", if shut then "" else ", shut by us",
-                if w.unlocked then ", locked again: " .. tostring(M.locked(w.id)) else ""))
         end
     end
 end

@@ -199,6 +199,32 @@ local function box_of(ent: string, points: { Point }): Box?
 end
 
 -- The objects a walk along `points` runs through.
+-- A loose object standing where a body is to stand (crates on a spot, a bin, a grill: no action ever starts there), by its
+-- model. Up to TALL: one stands under a parasol, not in it.
+local TALL = 1.7
+function M.stands_on(p: Point): string?
+    for _, ent in Doors.objects(p, 3) do
+        local okd, door = call("OBJECT::_IS_PROP_A_DOOR", "h->b", ent)
+        local oka, attached = call("ENTITY::IS_ENTITY_ATTACHED", "h->b", ent)
+        local okm, model = call("ENTITY::GET_ENTITY_MODEL", "h->u64", ent)
+        local s = if okm then Doors.dimensions(tostring(model)) else nil
+        if s ~= nil and not (okd and door) and not (oka and attached) then
+            local w, l, h = s[4] - s[1], s[5] - s[2], s[6] - s[3]
+            local at = position(ent)
+            if h >= LOW and h <= TALL and w > 0 and l > 0 and math.max(w, l) <= BIG and at ~= nil
+                and at.z + s[3] <= p.z + 1 and at.z + s[6] >= p.z + LOW then
+                local c1, c2 = Doors.offset(ent, s[1], s[2], s[3]), Doors.offset(ent, s[4], s[2], s[3])
+                local c3, c4 = Doors.offset(ent, s[4], s[5], s[3]), Doors.offset(ent, s[1], s[5], s[3])
+                if c1 ~= nil and c2 ~= nil and c3 ~= nil and c4 ~= nil
+                    and to_footprint(p, p, { c1 :: Point, c2 :: Point, c3 :: Point, c4 :: Point }) <= MARGIN then
+                    return tostring(model)
+                end
+            end
+        end
+    end
+    return nil
+end
+
 function M.along(points: { Point }): { Box }
     local samples: { Point } = {}
     for i = 1, #points - 1 do

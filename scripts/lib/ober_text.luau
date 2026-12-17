@@ -36,6 +36,11 @@ M.MOST_VISITED = { hash = 0x31BAD337, en = "Most Visited Locations" } :: Label
 M.TIP = { hash = 0x0C038BB2, en = "TIP" } :: Label
 M.DESTINATION_WORD = { hash = 0xDCA49336, en = "Destination" } :: Label
 M.PICKUP_WORD = { hash = 0xD6E57F1D, en = "Pick-Up" } :: Label
+M.SEARCH = { hash = 0x4C6800C2, en = "SEARCH" } :: Label
+M.CUSTOMER = { hash = 0x5BBBAF27, en = "Customer" } :: Label
+
+-- Names that do not say what the place is, with the game's word for it ("247": "Convenience Store").
+local KINDS = { [0x61D03EFE] = 0x48B01986 } :: { [number]: number }
 
 local SIZE = 256
 local out = buffer.create(SIZE)
@@ -136,7 +141,7 @@ function M.distance(meters: number): string
 end
 
 type Point = { x: number, y: number, z: number }
-type Where = { x: number, y: number, z: number, area: number?, label: number? }
+type Where = { x: number, y: number, z: number, area: number?, label: number?, long: number? }
 
 -- VISE's Luau has no utf8 library: ASCII by string.upper, Latin-1 letters (two bytes, C3 A0..BE) by hand.
 function M.capitals(words: string): string
@@ -145,16 +150,42 @@ function M.capitals(words: string): string
     end))
 end
 
+-- A word the game has in capitals only, as the start of a line ("SUCHE": "Suche").
+local function capitalized(words: string): string
+    local first = string.match(words, "^[%z\1-\127\194-\244][\128-\191]*") or ""
+    return first .. (string.gsub(string.lower(string.sub(words, #first + 1)), "\xC3([\x80-\x9E])", function(c: string): string
+        return if c == "\x97" then "\xC3" .. c else "\xC3" .. string.char(string.byte(c) + 0x20)
+    end))
+end
+
+-- No ride found yet. The game has no such words (its ride app looks for drivers), but both halves of them.
+function M.searching(): string
+    return string.format("%s: %s \u{2026}", capitalized(M.get(M.SEARCH)), M.get(M.CUSTOMER))
+end
+
 -- The area label of a drop point (0 for none).
 function M.area_label(p: Where): number
     local area = p.area or Drops.area_at(p)
     return if area ~= 0 then Drops.area_label(area) else 0
 end
 
+-- A name with what the place is, where it does not say so itself.
+local function with_kind(name: string, label: number?): string
+    local kind = KINDS[label or 0]
+    local words = if kind ~= nil then M.words_of(kind) else nil
+    return if words ~= nil then string.format("%s (%s)", name, words) else name
+end
+
+-- A place by its name label, nil without one.
+local function place_name(p: Where): string?
+    local name = if (p.label or 0) ~= 0 then M.words_of(p.label :: number) else nil
+    return if name ~= nil then with_kind(name, p.label) else nil
+end
+
 -- A place by its name label, a house (or a place without one) by its area, even the player's own; nil when neither
 -- has words.
 local function name_of(p: Where): string?
-    local name = if (p.label or 0) ~= 0 then M.words_of(p.label :: number) else nil
+    local name = place_name(p)
     if name ~= nil then
         return name
     end
@@ -182,10 +213,73 @@ function M.offer(pickup: Where, pickup_m: number?, dest: Where, ride_m: number):
     return from .. " → ~COLOR_PURPLE~" .. (name_of(dest) or M.get(M.DESTINATION_WORD)) .. "~s~ " .. length(ride_m)
 end
 
+-- `words` without the area they end on ("Marbles - Key Lento": "Marbles" and what joins the two), nil when they do not.
+local function without(words: string, area: string): (string?, string)
+    local n = #words - #area
+    if n < 1 or string.sub(words, -#area) ~= area then
+        return nil, ""
+    end
+    local head = string.sub(words, 1, n)
+    local cut = string.gsub(head, "[%s,%-]+$", "")
+    for _, dash in { "\xE2\x80\x93", "\xE2\x80\x94" } do
+        if string.sub(cut, -3) == dash then
+            cut = string.gsub(string.sub(cut, 1, -4), "%s+$", "")
+        end
+    end
+    if cut == "" or cut == head then
+        return nil, ""
+    end
+    return cut, string.sub(head, #cut + 1)
+end
+
+-- How the game's language joins a place and its area, read off one of its names ("Marbles - Key Lento", German
+-- "Marbles, Key Lento").
+local JOINT_SAMPLE, JOINT_AREA = 0xBC291D78, 0x1648C4D5
+local joint: string? = nil
+local function joined(name: string, area: string): string
+    if joint == nil then
+        local words, region = M.words_of(JOINT_SAMPLE), M.words_of(JOINT_AREA)
+        local cut, between = nil, ""
+        if words ~= nil and region ~= nil then
+            cut, between = without(words, region)
+        end
+        joint = if cut ~= nil then between else " - "
+    end
+    return name .. (joint :: string) .. area
+end
+
+-- The line of a ride: the longest name the game has for the place, and its area only while the player is not in it
+-- (user 12-16). A house goes by its area as in `go_to`.
+function M.ride_to(p: Where, here: Point?): string
+    local short = if (p.label or 0) ~= 0 then M.words_of(p.label :: number) else nil
+    if short == nil then
+        return M.go_to(p, here)
+    end
+    local name = short :: string
+    local area = p.area or Drops.area_at(p)
+    local region = if area ~= 0 then M.words_of(Drops.area_label(area)) else nil
+    local long = if (p.long or 0) ~= 0 then M.words_of(p.long :: number) else nil
+    if long ~= nil then
+        local bare = if region ~= nil then without(long :: string, region :: string) else nil
+        local longer = bare or long :: string
+        if #longer > #name then
+            name = longer
+        end
+    end
+    name = with_kind(name, p.label)
+    local there = here ~= nil and Drops.area_at(here :: Point) == area
+    -- "Abismo-Key-Nationalpark" says where it is
+    local told = region ~= nil and string.find(string.gsub(name, "-", " "), region :: string, 1, true) ~= nil
+    if region ~= nil and not there and not told then
+        name = joined(name, region :: string)
+    end
+    return M.fill(M.GO_TO, name)
+end
+
 -- Where to drive: a place by its name label; a house (or a place without one) by its area when that is not the one
 -- the player is in, else "the location" (the area tells whether it is near without a look at the map).
 function M.go_to(p: Where, here: Point?): string
-    local name = if (p.label or 0) ~= 0 then M.words_of(p.label :: number) else nil
+    local name = place_name(p)
     if name ~= nil then
         return M.fill(M.GO_TO, name)
     end

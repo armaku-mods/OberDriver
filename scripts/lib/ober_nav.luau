@@ -96,6 +96,11 @@ function M.drop(id: number?)
     end
 end
 
+function M.off_road(q: Point): boolean
+    local okr, road = call("PATH::IS_POINT_ON_ROAD", "v3->b", q.x, q.y, q.z)
+    return not (okr and road == true)
+end
+
 -- Whether a point is on screen (CAMERA::IS_SPHERE_VISIBLE v3,f32->b); true when unknown.
 function M.visible(p: Point, radius: number): boolean
     local ok, yes = call("CAMERA::IS_SPHERE_VISIBLE", "v3,f32->b", p.x, p.y, p.z, radius)

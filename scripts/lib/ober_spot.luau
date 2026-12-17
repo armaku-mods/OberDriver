@@ -88,7 +88,7 @@ function M.settle(j: Settling, d: number): string
         if j.spot_ask == nil then
             if j.spot_cand == nil then
                 local last = d <= SPOT_LAST
-                local cand = Pick.fare_spot(p, last)
+                local cand = p.wait or Pick.fare_spot(p, last)
                 if cand == nil then
                     if not last then
                         -- the pavement round the pickup may not be loaded yet: again closer
@@ -117,6 +117,12 @@ function M.settle(j: Settling, d: number): string
             log("walk from the kerb: closed by the objects in the way, their blocks removed")
             Clear.release("pickup spot")
         end
+        if (state ~= "found" or walk == nil) and p.wait ~= nil then
+            -- the data's own place beside the cab, on the nav mesh: never the stop itself, that is the road
+            log("no walk from the kerb to the waiting place: the fare waits there all the same")
+            j.spot, j.door_done, j.variant = cand, true, "street"
+            return "done"
+        end
         if state ~= "found" or walk == nil then
             if distance(cand, kerb) > 0.5 then
                 log(string.format("no walk from the kerb to %.1f %.1f %.1f: the fare waits at the kerb", cand.x, cand.y,
@@ -138,7 +144,7 @@ function M.settle(j: Settling, d: number): string
         local spot = w.points[#w.points]
         -- the search walks through shop doors: a spot in another interior than the kerb's (the back room of a salon)
         -- may lie behind a door the game keeps locked, and the fare never came out
-        if distance(cand, kerb) > 0.5 and interior_at(spot) ~= interior_at(kerb) then
+        if p.wait == nil and distance(cand, kerb) > 0.5 and interior_at(spot) ~= interior_at(kerb) then
             log(string.format("spot %.1f %.1f %.1f lies indoors (walk %.0f m): the fare waits at the kerb", spot.x,
                 spot.y, spot.z, w.length))
             j.spot_cand = kerb

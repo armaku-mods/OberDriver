@@ -1,6 +1,6 @@
 --!strict
--- Ober's helpers: native calls, the log, the objective line and HUD texts, positions. The main script advances
--- `M.clock` each tick (log lines and text timing read it).
+-- Ober's helpers: native calls, the log, HUD texts, positions. The main script advances `M.clock` each tick (log lines
+-- and text timing read it).
 local H = require("vise_helpers")
 
 local M = {}
@@ -27,85 +27,8 @@ local function log(text: string)
     vise.log(string.format("ober: [%.1f] %s", M.clock, text))
 end
 
--- Text without taking the controls (the hint box and the tip notice did): the title's own mission objective
--- line (UILOG, its subtitle at the bottom) and HUD message types 6 (pink mission title) and 11 (toast, as a cash
--- notice). An objective shows a text label's words, so our words go onto labels the game rarely shows (lent the
--- same way VISE's list menu lends them) and come off again once the line is gone.
-local NO_TEXT = "0x" .. string.rep("0", 16) -- a u64 result of 0
-local OBJECTIVE_LABELS = { vise.joaat("INTERACT_DEFUSE"), vise.joaat("INTERACT_INTIMIDATE") }
-local objective_slot = 1
-local labels_clear_at: number? = nil
-
-local function clear_labels()
-    for _, label in OBJECTIVE_LABELS do
-        pcall(vise.native.call, "VISE::_CLEAR_TEXT_LABEL", "u32->b", label)
-    end
-    labels_clear_at = nil
-end
-
-local OBJECTIVE_SECONDS = 7
-M.title_until = 0
-M.pending_text = nil :: string?
-local pending_seconds: number? = nil
-local objective_clear_at: number? = nil
-
-local function show_objective(text: string, seconds: number?)
-    objective_slot = 3 - objective_slot
-    local label = OBJECTIVE_LABELS[objective_slot]
-    local okl, set = call("VISE::_SET_TEXT_LABEL", "u32,str->b", label, text)
-    if not okl or not set then
-        log("objective label not set")
-        return
-    end
-    local okt, words = call("HUD::_CREATE_LOCALIZED_TEXT", "i32,u32,u64->u64", 0, label, 0)
-    if not okt or words == NO_TEXT then
-        log("objective text not made")
-        return
-    end
-    call("UILOG::UILOG_SET_CACHED_OBJECTIVE", "u64->", words)
-    call("UILOG::_UILOG_PRINT_CACHED_OBJECTIVE", "i32->", 0)
-    labels_clear_at = nil
-    objective_clear_at = M.clock + (seconds or OBJECTIVE_SECONDS)
-end
-
--- The objective line shows one text for a few seconds (`seconds`, else OBJECTIVE_SECONDS), never while the pink
--- title is up: then `pending_text` holds it until the title is gone.
-local function objective(text: string, seconds: number?)
-    if M.clock < M.title_until then
-        M.pending_text = text
-        pending_seconds = seconds
-    else
-        M.pending_text = nil
-        show_objective(text, seconds)
-    end
-end
-
--- The objective line off at once (and a text still waiting for the title dropped).
-local function clear_objective()
-    M.pending_text = nil
-    if objective_clear_at ~= nil then
-        objective_clear_at = nil
-        call("UILOG::_CLEAR_CACHED_OBJECTIVE", "->")
-        labels_clear_at = M.clock + 2
-    end
-end
-
-local function objective_tick()
-    if labels_clear_at ~= nil and M.clock > (labels_clear_at :: number) then
-        clear_labels()
-    end
-    if M.pending_text ~= nil and M.clock >= M.title_until then
-        local text = M.pending_text :: string
-        M.pending_text = nil
-        show_objective(text, pending_seconds)
-    end
-    if objective_clear_at ~= nil and M.clock >= (objective_clear_at :: number) then
-        objective_clear_at = nil
-        call("UILOG::_CLEAR_CACHED_OBJECTIVE", "->")
-        labels_clear_at = M.clock + 2
-    end
-end
-
+-- Text without taking the controls (the hint box and the tip notice did): HUD message types 6 (pink mission title) and
+-- 11 (toast, as a cash notice); the line at the bottom is ober_line's.
 local function hud(kind: number, text: string, seconds: number)
     local gameui = (vise :: any).gameui
     if gameui ~= nil and gameui.hud ~= nil then
@@ -114,11 +37,6 @@ local function hud(kind: number, text: string, seconds: number)
             log(string.format("hud type %d: %s", kind, tostring(if ok then err else id)))
         end
     end
-end
-
-local function say(text: string, seconds: number?)
-    log(text)
-    objective(text, seconds)
 end
 
 local function handle_buffer(handle: string): buffer
@@ -185,15 +103,23 @@ local function paused(): boolean
     return ok and type(flags) == "number" and bit32.band(flags, 3) ~= 0
 end
 
+-- VISE runs scripts once per game frame (since 0.6.0), and the game counts no frames while it is paused: no tick comes in
+-- the pause menu or the map, and `paused` never sees them. The real clock tells afterwards how long we stood still.
+local STOOD_MIN = 0.5
+local real_last: number? = nil
+M.stood = 0
+local function real_tick()
+    local now = vise.time.clock()
+    local gap = if real_last ~= nil then now - (real_last :: number) else 0
+    real_last = now
+    M.stood = if gap >= STOOD_MIN then gap else 0
+end
+
 M.call = call
 M.log = log
 M.paused = paused
-M.clear_labels = clear_labels
-M.objective = objective
-M.objective_tick = objective_tick
-M.clear_objective = clear_objective
+M.real_tick = real_tick
 M.hud = hud
-M.say = say
 M.handle_buffer = handle_buffer
 M.distance = distance
 M.position = position

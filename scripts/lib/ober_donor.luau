@@ -1,6 +1,6 @@
 --!strict
 -- An outfit source kept on hand: a spawned fare stays invisible until it copies the outfit of a ped of its model,
--- and at a lonely pickup (a house up a hill) nobody was within 120 m. So during a shift the nearest person around the
+-- and at a lonely pickup (a house up a hill) nobody was within 120 m. So during a shift the nearest passer-by around the
 -- cab (on foot or at a wheel) is held as a mission entity until a fare has used them.
 
 local U = require("ober_util")
@@ -29,7 +29,7 @@ function M.tick(here: Point, dt: number)
         return
     end
     wait = SCAN_EVERY
-    local ped = Peds.walkers(here.x, here.y, here.z, RANGE, true)[1]
+    local ped = Peds.passer_by(here.x, here.y, here.z, RANGE, true)
     if ped == nil then
         return
     end

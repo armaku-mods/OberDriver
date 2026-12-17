@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.4.0
+
+New
+- 1,376 pickup and drop-off points, all set anew and spread over the whole map. They replace the old ones.
+- Fares in the back slide over and get out on the side of their goal.
+- More variety in what fares do where you drop them off.
+
+Changes
+- Rides from 0.5 to 7 km, and more of them lead out of town.
+- Stop closer to the marker: within 9 m, before 15.
+- A fare left too far behind costs you the ride, not the shift.
+- Offers only come up while you sit in the car.
+
+Fixes
+- Opening the map no longer accepts an offer.
+- At a petrol pump the offer waits until you are done.
+- Fares no longer get in through the driver's door.
+- Rides from some car parks found no destination.
+
 ## 0.3.0
 
 New

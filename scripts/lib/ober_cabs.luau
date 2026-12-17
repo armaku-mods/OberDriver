@@ -103,15 +103,29 @@ end
 -- The free seats a fare can try, in `order` (their side's rear seat first, the front seat last). Seats past the
 -- passenger count and seats fares never reach in this model are left out (all of them if nothing else is left).
 -- Doors count bonnet and boot (a coupe reads 4): with 4 or fewer the rear is reached only through the front door,
--- so the front seat comes first. Vans too: their rear seats sit in the load space, often without a door on the
--- fare's side.
-local CLASS_VAN = 12
+-- so the front seat comes first. Vans with CARGO_SEATS or fewer too: their rear seats sit in the load space, often
+-- without a door on the fare's side; with more it is a people carrier (a van taxi), whose fares sit in the rear.
+local CLASS_VAN, CARGO_SEATS = 12, 3
+local function two_door(veh: string): boolean
+    local okd, doors = native("VEHICLE::GET_NUMBER_OF_VEHICLE_DOORS", "h->i32", veh)
+    return okd and type(doors) == "number" and doors <= 4
+end
+
+-- The side of the cab a fare gets in on for a seat: 0 front right, 1 rear left, 2 rear right; a two-door has only the
+-- front right door for them.
+function M.side_of_seat(veh: string, seat: number): string?
+    if seat < 0 or seat > 2 then
+        return nil
+    end
+    return if seat == 1 and not two_door(veh) then "left" else "right"
+end
+
 function M.free_seats(veh: string, order: { number }): { number }
     local seats = M.seats(veh)
     local model = model_key(veh)
-    local okd, doors = native("VEHICLE::GET_NUMBER_OF_VEHICLE_DOORS", "h->i32", veh)
     local okc, class = native("VEHICLE::GET_VEHICLE_CLASS", "h->i32", veh)
-    if ((okd and type(doors) == "number" and doors <= 4) or (okc and class == CLASS_VAN)) and order[#order] == 0 then
+    local cargo = okc and class == CLASS_VAN and (seats or 0) <= CARGO_SEATS
+    if (two_door(veh) or cargo) and order[#order] == 0 then
         order = { 0, order[1], order[2] }
     end
     local out, skipped = {}, {}

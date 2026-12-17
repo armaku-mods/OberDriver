@@ -16,6 +16,7 @@ type Walk = {
     best: number,
     since: number,
     nav: boolean,
+    pace: number,
     rise: number?,
     noroute: number,
     anchor: Point?,
@@ -48,12 +49,12 @@ local function dist3(a: Point, b: Point): number
 end
 
 -- Timeout -1 as the game's scripts give it: a timeout that runs out puts the ped onto the target (into the wall).
-local function nav(ped: string, p: Point, radius: number): boolean
+local function nav(ped: string, p: Point, radius: number, pace: number): boolean
     local b = buffer.create(0x80)
     buffer.writef32(b, 0x08, p.x)
     buffer.writef32(b, 0x0C, p.y)
     buffer.writef32(b, 0x10, p.z)
-    buffer.writef32(b, 0x18, 1.0)
+    buffer.writef32(b, 0x18, pace)
     buffer.writei32(b, 0x20, -1)
     buffer.writef32(b, 0x24, radius)
     buffer.writef32(b, 0x2C, 40000)
@@ -84,8 +85,8 @@ end
 
 -- Sends a ped to a point at walking pace (`straight`: no nav mesh); `M.tick` says when they are there. False when no
 -- walk could be given. With `rise` the ped is there only within that height of the point, and progress counts in
--- 3D (a walk down from an upper floor starts right above the point).
-function M.start(ped: string, to: Point, radius: number, straight: boolean?, rise: number?): boolean
+-- 3D (a walk down from an upper floor starts right above the point). `pace`: 1 a walk (default), 2 a run.
+function M.start(ped: string, to: Point, radius: number, straight: boolean?, rise: number?, pace: number?): boolean
     local from = position(ped)
     local d = if from ~= nil then (if rise ~= nil then dist3(from, to) else distance(from, to)) else 20
     local limit = 10 + d * 2
@@ -93,7 +94,7 @@ function M.start(ped: string, to: Point, radius: number, straight: boolean?, ris
     local ok = false
     local by_nav = false
     if nav_ok and not straight then
-        ok = nav(ped, to, radius)
+        ok = nav(ped, to, radius, pace or 1)
         by_nav = ok
         if not ok then
             nav_ok = false
@@ -104,7 +105,8 @@ function M.start(ped: string, to: Point, radius: number, straight: boolean?, ris
         ok = M.straight(ped, to, ms)
     end
     if ok then
-        walks[ped] = { to = to, radius = radius, t = 0, limit = limit, best = d, since = 0, nav = by_nav, rise = rise,
+        walks[ped] = { to = to, radius = radius, t = 0, limit = limit, best = d, since = 0, nav = by_nav,
+            pace = pace or 1, rise = rise,
             noroute = 0, anchor = from, still = 0, asked = false, asked_at = 0 }
     end
     return ok
@@ -155,7 +157,7 @@ function M.tick(ped: string, dt: number): (string, boolean)
     -- a nav mesh walk that came to a halt (a bump knocks a ped out of its walk) is asked once more from where it stands
     if w.nav and not w.asked and w.since > STALL_SECONDS and w.still > STALL_SECONDS then
         w.asked = true
-        if nav(ped, w.to, w.radius) then
+        if nav(ped, w.to, w.radius, w.pace) then
             log(string.format("nav mesh walk halted %.1f m short after %.0f s: asked again from here", d, w.t))
             w.since, w.still, w.best, w.asked_at = 0, 0, d, d
             w.limit = w.t + 10 + d * 2

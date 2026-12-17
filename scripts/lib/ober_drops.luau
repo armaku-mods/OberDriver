@@ -6,15 +6,18 @@
 export type Point = { x: number, y: number, z: number }
 -- A scenario spot on a house's lot: where, the way it faces (degrees) and the game's scenario there.
 export type Spot = { x: number, y: number, z: number, heading: number, scenario: number }
--- For a house without a door: the homely scenario spots on its lot (may be none) and a point behind it.
-export type Yard = { back: Point, spots: { Spot } }
+-- For a house without a door: the homely scenario spots on its lot (may be none) and a point behind it; `hand`: the
+-- point was set by hand on the nav mesh (the drop point map), so a walk must reach it, not only come near.
+export type Yard = { back: Point, spots: { Spot }, hand: boolean }
 -- `mailbox`: a house whose map data has only its mailbox, given as `door`. `pickup_only`: no door to go in by near
 -- enough (a mailbox house with no house found behind it, a place known by its centre, a door farther than a fare
 -- walks): never a destination. `yard`: a house without a door; its fare goes to a spot on the lot or behind it.
 -- `gate`: a stop on a lane, lot or service road has the point of a public road the route planner starts or ends at
--- (simulated routes find nothing over those roads; the GPS route does).
+-- (simulated routes find nothing over those roads; the GPS route does). `traffic` at the stop: 0 car park or lane, 1
+-- street, 2 main road.
 export type Drop = { home: boolean, mailbox: boolean, pickup_only: boolean, x: number, y: number, z: number,
-    heading: number, door: Point, name: string, area: number, label: number, yard: Yard?, gate: Point? }
+    heading: number, door: Point, name: string, area: number, label: number, yard: Yard?, gate: Point?, wait: Point?,
+    long: number, traffic: number }
 
 local data = require("ober_drops_all") :: { count: number, homes: number, areas: { number },
     cells: { { [number]: { { any } } } } }
@@ -29,7 +32,8 @@ vise.log(string.format("ober: %d drop points (%d houses, %d places)", M.count, M
 
 -- Kinds: 0 place, 1 house, 2 house with only a mailbox, 3 place and 4 house without a door near enough, 5 house
 -- without a door (spots on its lot, a point behind it). Fields after the area: name label (0 for a house), gate,
--- back, spots.
+-- back, spots, 1 when the back point was set by hand, where a fare waits at a pickup, the label of the game's longer
+-- name for the place, the stop's traffic + 1 (left out for a street). Open grounds (the mud club) are of kind 5 with a name.
 local function is_home(kind: number): boolean
     return kind == 1 or kind == 2 or kind == 4 or kind == 5
 end
@@ -43,7 +47,7 @@ local function yard_of(r: { any }): Yard?
     for _, s in r[13] :: { { number } } do
         table.insert(spots, { x = s[1] / 10, y = s[2] / 10, z = s[3] / 10, heading = s[4], scenario = s[5] })
     end
-    return { back = { x = b[1] / 10, y = b[2] / 10, z = b[3] / 10 }, spots = spots }
+    return { back = { x = b[1] / 10, y = b[2] / 10, z = b[3] / 10 }, spots = spots, hand = r[14] == 1 }
 end
 
 local function drop_of(r: { any }): Drop
@@ -59,9 +63,12 @@ local function drop_of(r: { any }): Drop
         door = { x = r[6] / 10, y = r[7] / 10, z = r[8] / 10 },
         area = r[9] or 0,
         name = if home then "house" else string.format("place %08X", r[10] or 0),
-        label = if home then 0 else r[10] or 0,
+        label = r[10] or 0,
         yard = yard_of(r),
         gate = if type(r[11]) == "table" then { x = r[11][1] / 10, y = r[11][2] / 10, z = r[11][3] / 10 } else nil,
+        wait = if type(r[15]) == "table" then { x = r[15][1] / 10, y = r[15][2] / 10, z = r[15][3] / 10 } else nil,
+        long = r[16] or 0,
+        traffic = (r[17] or 2) - 1,
     }
 end
 
@@ -96,14 +103,17 @@ function M.area_at(p: Point): number
 end
 
 -- Up to `count` drop points whose stop lies lo..hi metres (straight) from `from`, drawn at random, a house with
--- weight `home_weight` and a place with `place_weight`. `fresh` gives each drawn one 0 (never) to 1: a point below 1
--- is taken with that chance, else kept aside and only taken, freshest first, when too few others are left. Only
--- the drawn ones are checked, so a ring of a thousand points stays within one run's budget. Also how many lay in
--- the ring and how many drawn ones were set aside.
+-- weight `home_weight` and a place with `place_weight`. `even`: the more points a cell has, the less each of them
+-- weighs, else nearly every ride stays in the dense districts. `fresh` gives each drawn one 0 (never) to 1: a
+-- point below 1 is taken with that chance, else kept aside and only taken, freshest first, when too few others are
+-- left. Only the drawn ones are checked, so a ring of a thousand points stays within one run's budget. Also how
+-- many lay in the ring and how many drawn ones were set aside.
 type Aside = { drop: Drop, f: number }
 function M.sample(from: Point, lo: number, hi: number, count: number, home_weight: number, place_weight: number,
-    fresh: (Drop) -> number): ({ Drop }, number, number)
+    fresh: (Drop) -> number, even: boolean?): ({ Drop }, number, number)
     local rows: { { any } } = {}
+    local weights: { number } = {}
+    local sum = 0
     local r = math.ceil(hi / CELL)
     local cx, cy = math.floor(from.x / CELL), math.floor(from.y / CELL)
     local lo2, hi2 = (lo * 10) ^ 2, (hi * 10) ^ 2
@@ -113,11 +123,15 @@ function M.sample(from: Point, lo: number, hi: number, count: number, home_weigh
             for iy = cy - r, cy + r do
                 local list = cells[ix * 100000 + iy]
                 if list ~= nil then
+                    local share = if even then 1 / math.sqrt(#list) else 1
                     for _, row in list do
                         local dx, dy = row[2] - fx, row[3] - fy
                         local d2 = dx * dx + dy * dy
                         if d2 >= lo2 and d2 <= hi2 then
+                            local w = share * (if is_home(row[1]) then home_weight else place_weight)
                             table.insert(rows, row)
+                            table.insert(weights, w)
+                            sum += w
                         end
                     end
                 end
@@ -125,18 +139,20 @@ function M.sample(from: Point, lo: number, hi: number, count: number, home_weigh
         end
     end
     local out: { Drop } = {}
-    local top = math.max(home_weight, place_weight)
-    local tried: { [number]: boolean } = {}
     local aside: { Aside } = {}
     local tries = 0
-    while #out < count and tries < count * 6 and tries < #rows * 2 do
+    while #out < count and tries < count * 6 and tries < #rows do
         tries += 1
-        local i = math.random(#rows)
-        local row = rows[i]
-        local w = if is_home(row[1]) then home_weight else place_weight
-        if not tried[i] and math.random() * top < w then
-            tried[i] = true
-            local drop = drop_of(row)
+        local at = math.random() * sum
+        local i = 0
+        repeat
+            i += 1
+            at -= weights[i]
+        until (at <= 0 and weights[i] > 0) or i == #rows
+        if weights[i] > 0 then
+            sum -= weights[i]
+            weights[i] = 0
+            local drop = drop_of(rows[i])
             local f = fresh(drop)
             if f >= 1 or (f > 0 and math.random() < f) then
                 table.insert(out, drop)

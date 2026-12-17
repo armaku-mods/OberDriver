@@ -14,7 +14,8 @@ export type Point = { x: number, y: number, z: number }
 -- the log only.
 export type Yard = Drops.Yard
 export type Place = { name: string, x: number, y: number, z: number, front: Point?, door: Point?, home: boolean?,
-    area: number?, label: number?, yard: Drops.Yard?, gate: Point? }
+    area: number?, label: number?, yard: Drops.Yard?, gate: Point?, wait: Point?, long: number?,
+    traffic: number? }
 
 local M = {}
 
@@ -343,9 +344,10 @@ end
 
 -- Drop points (houses and places of the map data, at the kerb of a mainland road) in a ring, not known to have no
 -- route, fresh ones first (freshness by marks within `radius`, none with 0), as places of the pick; `away` keeps
--- them off a point (the pickup). Also how many lay in the ring and how many were set aside as not fresh.
+-- them off a point (the pickup), `even` weighs points of dense districts less. Also how many lay in the ring and how
+-- many were set aside as not fresh.
 local function drop_candidates(from: Point, lo: number, hi: number, count: number, radius: number, strength: number,
-    away: Point?, place_weight: number, home_weight: number?, with_door: boolean?): ({ Place }, number, number)
+    away: Point?, place_weight: number, home_weight: number?, with_door: boolean?, even: boolean?): ({ Place }, number, number)
     local drops, total, hot = Drops.sample(from, lo, hi, count, home_weight or 1, place_weight,
         function(d: Drops.Drop): number
             if dead[key(d)] or (away ~= nil and distance(d, away :: Point) <= AWAY_FROM_PICKUP)
@@ -353,12 +355,13 @@ local function drop_candidates(from: Point, lo: number, hi: number, count: numbe
                 return 0
             end
             return if radius > 0 then freshness(d, radius, strength) elseif used_today(d) then 0 else 1
-        end)
+        end, even)
     local out: { Place } = {}
     for _, d in drops do
         table.insert(out, { name = d.name, x = d.x, y = d.y, z = d.z, front = door_of(d),
             door = if d.home and not d.mailbox then d.door else nil, home = d.home, area = d.area, label = d.label,
-            yard = d.yard, gate = d.gate })
+            yard = d.yard, gate = d.gate, wait = d.wait, long = d.long,
+            traffic = d.traffic })
     end
     return out, total, hot
 end
@@ -383,7 +386,7 @@ local function destinations(from: Point, wish: number, pickup: Point?, count: nu
         lo, hi = WIDE_MIN, math.max(WIDE_MAX, hi)
     end
     local fit, total, hot = drop_candidates(from, lo, hi, count * 2, if wide then 0 else ZONE_RADIUS, ZONE_HEAT,
-        pickup, 1, 1, true)
+        pickup, 1, 1, true, true)
     local out: { Place } = {}
     for _, p in fit do
         local key = string.format("%d,%d", math.floor(p.x), math.floor(p.y))
