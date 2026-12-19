@@ -162,7 +162,7 @@ local function status_words(): string
 end
 
 local function button_words(): string
-    return Text.get(if hooks.ready() then Text.QUIT else Text.START)
+    return if hooks.ready() then Text.get(Text.QUIT) else Text.start()
 end
 
 -- The two rows hold a block each, a title in capitals and one figure a line ("~n~"; a row grows with its text; two
@@ -316,6 +316,15 @@ local function close_tick()
     end
 end
 
+local focus_slot, focus_tile = -1, 0
+-- VISE's own record of the focus, looked at every tick before our peek. VISE counts a launch only while the home still
+-- takes input at the peek, and drops its focus otherwise (game_ui.cpp, phone_event_checked): opened from our tile, the
+-- plain Settings screen then came (12-18, three times). So a launch is ours too when VISE had the focus on our tile
+-- just before it; any other tile in between takes that away.
+local FOCUS_KEPT = 0.5
+local focus_ours_at: number? = nil
+local focus_seen = "not asked"
+
 -- The phone closed (by the player or by us): our words off, and a ready driver's shift starts.
 local function phone_closed()
     if close_wanted_at ~= nil then
@@ -324,8 +333,27 @@ local function phone_closed()
     end
     backs_left = 0
     in_ours = false
+    focus_ours_at, focus_slot, focus_tile = nil, -1, 0
     set_screen_ours(false)
     hooks.closed()
+end
+
+local function focus_tick()
+    local phone = gameui_phone()
+    if app_id == nil or phone == nil or phone.screen_state == nil then
+        return
+    end
+    local ok, s = pcall(phone.screen_state)
+    if not ok or type(s) ~= "table" then
+        return
+    end
+    local kind, id = s.focused_app_kind, s.focused_app_id
+    focus_seen = string.format("%s %s in slot %s", tostring(kind), tostring(id), tostring(s.focused_slot))
+    if kind == "vise_app" and id == app_id then
+        focus_ours_at = U.clock
+    elseif kind ~= "none" then
+        focus_ours_at = nil
+    end
 end
 
 local function phone_tick()
@@ -333,8 +361,12 @@ local function phone_tick()
     if not okp or not pending then
         return
     end
-    -- Launches counted at earlier peeks (the phone script's own) are old.
-    launches()
+    -- Launches counted at earlier peeks (the phone script's own) are old: our words were not in when the screen was
+    -- built (12-18: the plain Settings screen came from our tile twice; which of the two ways, these lines tell).
+    local old = launches()
+    if old > 0 then
+        log(string.format("phone app: %d launch(es) counted before our peek", old))
+    end
     local msg = buffer.create(128)
     local ok, got = pcall(vise.native.call, "UIEVENTS::EVENTS_UI_PEEK_MESSAGE", "u32,buf->b", PHONE_CHANNEL, msg)
     if not ok or not got then
@@ -349,14 +381,22 @@ local function phone_tick()
                 log("our screen left")
             end
             in_ours = false
+            focus_slot, focus_tile = buffer.readu32(msg, 4), arg
         elseif in_ours then
             our_row = buffer.readu32(msg, 4)
             log(string.format("our screen: row %d", our_row))
         end
 
     elseif kind == MSG_ACTION and arg == ACTION_OPEN and not in_ours then
+        local ours_ago = if focus_ours_at ~= nil then U.clock - (focus_ours_at :: number) else math.huge
         if launches() == 0 then
-            return
+            if ours_ago > FOCUS_KEPT then
+                log(string.format("phone: an app opened and was not counted as ours (last focus: slot %d, tile %08X; "
+                    .. "VISE's focus before: %s)", focus_slot, focus_tile, focus_seen))
+                return
+            end
+            log(string.format("phone app: VISE counted no launch, its focus was on our tile %.2f s before (%s)", ours_ago,
+                focus_seen))
         end
         if hooks.locked() then
             -- Locked: taken from the queue, so the Settings screen does not open.
@@ -407,6 +447,7 @@ function M.tick()
         setup_app()
     end
     lock_tick()
+    focus_tick()
     phone_tick()
     close_tick()
     Screen.tick()

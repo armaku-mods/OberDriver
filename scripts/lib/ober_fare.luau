@@ -76,7 +76,6 @@ end
 
 -- How a fare waits once at the spot: on the phone (as most do now, user 12-14), faces the player, paces, or stands
 -- and looks at the player. `called`: the cab is here, they face it. Returns its name.
-local PHONE = 0xA98783F1 -- stand_cellphone
 M.ON_PHONE = "on the phone"
 function M.wait(ped: string, called: boolean?): string
     local player = H.player_ped()
@@ -86,7 +85,7 @@ function M.wait(ped: string, called: boolean?): string
     if u < 0.35 and at ~= nil then
         local h = if pp ~= nil then math.atan2(-((pp :: Point).x - (at :: Point).x), (pp :: Point).y - (at :: Point).y)
             else 0
-        local ok = call("TASK::TASK_START_SCENARIO_IN_PLACE_HASH", "h,u32,i32,b,u32,f32,b->", ped, PHONE, -1, true, 0, h,
+        local ok = call("TASK::TASK_START_SCENARIO_IN_PLACE_HASH", "h,u32,i32,b,u32,f32,b->", ped, Scen.PHONE, -1, true, 0, h,
             false)
         if ok then
             return M.ON_PHONE
@@ -120,9 +119,10 @@ local CALM_SECONDS, CALM_DISTANCE = 120, 25
 -- Out of sight while walking to the door: gone in.
 local SIGHT = 150
 -- `phase`: "plan" (the walk to the door is searched, also while still getting out), "walk", "enter", "wait_plan",
+-- "dragged" (the driver pulled them out of the cab: until they are on their feet), "car" (they fight the driver for the cab),
 -- "wait_walk" (no walk to the door or the yard: to a place off the road; "no_way" until out of the car), "net" (there, or
 -- at a door that stays shut: ober_net until out of view), "inside" (through the door: ober_inside), "wander" (walks off as a pedestrian), "confront" (the player
--- pushed or followed them too far: ober_mind).
+-- pushed or followed them too far: ober_mind), "strand" (the ride broke off on the way: the phone, then off as a pedestrian).
 -- A house without a door (`yard`): "yard_plan" (the walk to a spot on the lot or behind the house is searched),
 -- "yard_walk", "spot_start", "spot" (does what the spot is for), "behind" (at the back of the house).
 -- `goals` in turn: the lot's spots in random order, then the back.
@@ -132,9 +132,10 @@ type Leaving = { ped: string, cab: string?, t: number, out_at: number?, door: Po
     cands: { Point }, ci: number, ask: number?, ask_t: number, target: Point?, entering: Enter?, hidden: number,
     why: string?, base: Point?, nx: number, ny: number, near_end: Point?, goals: { Goal }?, goal: Goal?,
     spot: Drops.Spot?, csides: { number }?, coned: boolean?, pre: boolean?, from: Point?, ahead: boolean?,
-    clear_rounds: number?, cleared_ci: number?, home: boolean?, spot_at: number?, path: { Point }?, net: Net.Net?,
+    clear_rounds: number?, cleared_ci: number?, open_way: Nav.Walk?, home: boolean?, spot_at: number?, path: { Point }?, net: Net.Net?,
     door_id: string?, hurried: boolean?, calm: number?, since: number?, was_open: boolean?, look_t: number?, other_tried: boolean?, beside: boolean?,
-    inside: Inside.Inside? }
+    inside: Inside.Inside?, no_way_in: boolean?, up: number?, wheel_at: number?, told_out: boolean?, idle: number?,
+    tries: number?, stranded: boolean?, strand_t: number?, phone_at: number? }
 -- As the game's scripts do it: never a walk to a point off the nav mesh (the map's door point lies in the wall, and
 -- the walk then never starts). The walk goes to the last point of a path from the game's foot path search to points
 -- in front of the door (from its door object, else from the map's door toward the kerb): the search ends its path
@@ -144,8 +145,9 @@ type Leaving = { ped: string, cab: string?, t: number, out_at: number?, door: Po
 -- A path that ends short of the door ends there for every point (one request a second: the fare would only stand).
 -- The far side right after the front: a door can face away from the street (session 67: the house's door opened to
 -- its yard, the points toward the fare lay indoors, the waiting walk then reached the yard side at once).
-local APPROACH_STEPS = { { 1.0, 0 }, { 0.0, 0 }, { 2.0, 0 }, { 1.0, 0, -1 }, { 2.0, 0, -1 }, { 1.0, -1.5 }, { 1.0, 1.5 },
-    { 3.0, 0 }, { 2.0, -1.5 }, { 2.0, 1.5 }, { 4.0, 0 } }
+-- No points beside these or farther out: six more were asked until 12-18, a second each with the fare standing by the
+-- cab, and none of 81 logged walks came from them (78 from the first, 3 from the third and fourth).
+local APPROACH_STEPS = { { 1.0, 0 }, { 0.0, 0 }, { 2.0, 0 }, { 1.0, 0, -1 }, { 2.0, 0, -1 } }
 local APPROACH_FRONT = 3
 -- No walk to the door, but its path ends this near it, level and off the road (in the courtyard of a block whose flat
 -- doors lie on stairs and walkways the search does not climb): the fare goes there as behind a house, gone out of view.
@@ -174,10 +176,12 @@ local function let_go(ped: string)
     call("ENTITY::SET_PED_AS_NO_LONGER_NEEDED", "buf->", handle_buffer(ped))
 end
 
-local function gone_in(ped: string)
-    Walk.forget(ped)
-    Mind.forget(ped)
-    call("ENTITY::DELETE_ENTITY", "buf->", handle_buffer(ped))
+local function gone_in(e: Leaving)
+    Walk.forget(e.ped)
+    Nav.drop(e.ask)
+    Inside.drop(e.inside)
+    Mind.forget(e.ped)
+    call("ENTITY::DELETE_ENTITY", "buf->", handle_buffer(e.ped))
 end
 
 -- At the door: the door objects of the doorway (one leaf, or both of a double door). The game's own walk takes the
@@ -192,6 +196,9 @@ type Enter = { leaves: { Leaf }, mid: Point, fx: number, fy: number, t: number, 
     indoor: boolean, room: number, target: Point, swings: number, again: boolean? }
 local ENTER_NEAR, PAIR_GAP, PAIR_ANGLE = 3.5, 3.2, math.rad(15)
 local NAV_IN, NAV_SNAP, NAV_LIMIT = { 3, 5 }, 2.0, 15
+-- A nav mesh point the game names behind the door counts from this depth on: the walk is "there" 1.3 m before its point, and
+-- one named 1.7 m in ended 0.5 m past the line, in the doorway (12-18).
+local NAV_DEEP = 2.2
 -- Unlocked but not moved by "away from the fare" (12-16, one of three): swung by its ratio, one way, then the other.
 local SWING, SWING_WAIT = { 1.0, -1.0 }, 1.0
 -- Through: this far past the doorway, with the door moved this far or the game's word that the fare is inside.
@@ -223,7 +230,7 @@ local function inside_target(b: Point, fx: number, fy: number): Point
         local ok, x, y, z = call("PATH::_FIND_CLOSEST_NAVMESH_POINT", "v3,f32,i32->v3", q.x, q.y, q.z, NAV_SNAP, 3)
         if ok and type(x) == "number" and type(y) == "number" and type(z) == "number" then
             local p = { x = x, y = y, z = z }
-            if (p.x - b.x) * fx + (p.y - b.y) * fy > 1.0 and math.abs(p.z - b.z) < 2 then
+            if (p.x - b.x) * fx + (p.y - b.y) * fy > NAV_DEEP and math.abs(p.z - b.z) < 2 then
                 return p
             end
         end
@@ -253,6 +260,10 @@ end
 local function begin_enter(e: Leaving, fp: Point): boolean
     local b = e.base
     if b == nil then
+        return false
+    end
+    if e.no_way_in then
+        e.why = "no way in by the nav mesh"
         return false
     end
     local doors, objects = Doors.near(e.door :: Point, ENTER_NEAR)
@@ -459,9 +470,14 @@ end
 
 -- The fare gets out (if still seated) and leaves; to `door` when given, else to the `yard` of a house without a
 -- door when given. The walk is planned while they get out, unless it was planned ahead for the same door.
-function M.release(fare: string, cab: string?, door: Point?, yard: Drops.Yard?, home: boolean?)
+-- `stranded`: the ride broke off on the way, so with no door or yard of theirs here they take the phone and walk off.
+function M.release(fare: string, cab: string?, door: Point?, yard: Drops.Yard?, home: boolean?, no_way_in: boolean?,
+    stranded: boolean?)
     if not exists(fare) then
         return
+    end
+    if stranded then
+        Scen.ahead(fare, Scen.PHONE)
     end
     if cab ~= nil then
         local oks, seated = call("PED::IS_PED_SITTING_IN_VEHICLE", "h,h->b", fare, cab)
@@ -474,22 +490,24 @@ function M.release(fare: string, cab: string?, door: Point?, yard: Drops.Yard?, 
         local a = ahead :: Leaving
         if a.pre and (door ~= nil or yard ~= nil) and (if door ~= nil then a.door ~= nil
             and distance(a.door :: Point, door :: Point) < 0.5 else a.door == nil) then
-            a.pre, a.cab, a.t = nil, cab, 0
+            a.pre, a.cab, a.t, a.no_way_in = nil, cab, 0, no_way_in
             log("walk planned ahead: " .. a.phase)
             return
         end
         Walk.forget(fare)
         Nav.drop(a.ask)
+        Inside.drop(a.inside)
         table.remove(leaving, at)
     end
-    table.insert(leaving, new_leaving(fare, cab, door, yard, position(fare), home))
+    local e = new_leaving(fare, cab, door, yard, position(fare), home)
+    e.no_way_in, e.stranded = no_way_in, stranded
+    table.insert(leaving, e)
 end
 
 -- No door, or no walk to the door or the yard: the fare goes to a walkable point off the road, toward the house
--- when one is found, and waits there doing something (phone, smoke, arms crossed) until out of view; never pacing
+-- when one is found, and waits there doing something (phone, smoke, a drink) until out of view; never pacing
 -- (pacing around a point by the kerb took fares onto the street). Candidates in turn: where the path toward the door
 -- ended, a walkable point near the house, pavement near the fare; none reachable -> walks off as a pedestrian.
-local WAITS = { 0xA98783F1, 0x53C5566F, 0x240964F6, 0xC6315488 } -- stand_cellphone, stand_smoke, armscrossed, wait
 local WAIT_END = 3
 local off_road = Nav.off_road
 
@@ -540,6 +558,37 @@ local function net_off(e: Leaving, why: string)
     wander(e)
 end
 
+-- A ride that broke off on the way (user 12-18): nowhere of theirs to go to here. The phone, in use for a few seconds,
+-- and off as a pedestrian with it (let go into a walk from the phone it stays in the hand, 12-18); standing on the road
+-- both at once. No place off the road is looked for and no fall is kept: no point of the list is at fault.
+local STRAND_USE, STRAND_LIMIT = 4, 14
+local function strand(e: Leaving, fp: Point)
+    local okh, h = call("ENTITY::GET_ENTITY_HEADING", "h->f32", e.ped)
+    Scen.ahead(e.ped, Scen.PHONE)
+    Scen.here(e.ped, Scen.PHONE, if okh and type(h) == "number" then h else 0)
+    if not off_road(fp) then
+        log("the ride broke off on the road: the fare takes the phone and walks off")
+        wander(e)
+        return
+    end
+    e.phase, e.strand_t, e.phone_at = "strand", 0, nil
+    log("the ride broke off: the fare takes the phone, then walks off")
+end
+
+local function strand_tick(e: Leaving, dt: number)
+    local t = (e.strand_t or 0) + dt
+    e.strand_t = t
+    if e.phone_at == nil and Scen.running(e.ped) then
+        e.phone_at = t
+    end
+    local at = e.phone_at
+    if (at ~= nil and t - at >= STRAND_USE) or t > STRAND_LIMIT then
+        log(string.format("fare off as a pedestrian after %.0f s (%s)", t,
+            if at ~= nil then string.format("phone in use for %.0f s", t - at) else "the phone never came"))
+        wander(e)
+    end
+end
+
 local function linger(e: Leaving, why: string)
     e.why = why
     if e.out_at == nil then
@@ -551,6 +600,10 @@ local function linger(e: Leaving, why: string)
     local fp = position(e.ped)
     if fp == nil then
         wander(e)
+        return
+    end
+    if e.stranded then
+        strand(e, fp :: Point)
         return
     end
     local cands: { Point } = {}
@@ -594,14 +647,29 @@ end
 local CLEAR_ROUNDS = 2
 local function clear_way(e: Leaving, w: Nav.Walk, what: string): boolean
     if e.cleared_ci ~= e.ci then
-        e.clear_rounds = 0
+        e.clear_rounds, e.open_way = 0, nil
     end
     if (e.clear_rounds or 0) >= CLEAR_ROUNDS or not Clear.look(e.ped, what, w.points) then
         return true
     end
     e.clear_rounds = (e.clear_rounds or 0) + 1
     e.cleared_ci = e.ci
+    e.open_way = e.open_way or w
     return false
+end
+
+-- The blocks shut the way they were to lead round (12-17: a sofa on a deck and two bushes under a house on stilts, the fare
+-- stood by the cab through every other point; so in 23 of 94 logged walks): the way as the game found it first, without
+-- them. Caught on the way, the fare is "stuck" as on any walk.
+local function way_as_found(e: Leaving, what: string): Nav.Walk?
+    local w = e.open_way
+    if e.cleared_ci ~= e.ci or w == nil then
+        return nil
+    end
+    log(what .. ": the objects in the way shut it, the fare takes the way as the game found it")
+    Clear.release(e.ped)
+    e.cleared_ci, e.open_way = nil, nil
+    return w
 end
 
 -- On to the next goal. When the objects blocked for this one closed its way, their blocks go first: kept, they shut
@@ -640,11 +708,18 @@ local function wait_plan_tick(e: Leaving, dt: number)
     e.ask = nil
     e.ask_t = 0
     local c = e.cands[e.ci]
-    if state == "found" and walk ~= nil then
-        local w = walk :: Nav.Walk
+    local found = if state == "found" then walk else nil
+    local fits = false
+    if found ~= nil then
+        local last = found.points[#found.points]
+        fits = distance(last, c) <= WAIT_END and found.length <= PATH_LONGEST and off_road(last)
+    end
+    local as_found = if fits then nil else way_as_found(e, "waiting place")
+    if fits or as_found ~= nil then
+        local w = (as_found or found) :: Nav.Walk
         local last = w.points[#w.points]
-        if distance(last, c) <= WAIT_END and w.length <= PATH_LONGEST and off_road(last) then
-            if not clear_way(e, w, "waiting place") then
+        do
+            if as_found == nil and not clear_way(e, w, "waiting place") then
                 return
             end
             e.target = last
@@ -659,6 +734,9 @@ local function wait_plan_tick(e: Leaving, dt: number)
 end
 
 -- Into the net: from a door that stays shut (`door`) they step aside first, else they stand where they can stay.
+-- Aside is back along the walk as far as the pavement goes: 3.5 m back was the road at a door a few metres from the kerb,
+-- and the fare took the phone in front of the door (12-18).
+local ASIDE = { 3.5, 2.5, 1.5 }
 local function into_net(e: Leaving, door: boolean)
     local fp = position(e.ped)
     if fp == nil then
@@ -672,13 +750,23 @@ local function into_net(e: Leaving, door: boolean)
         h = math.atan2(-((fp :: Point).x - (hp :: Point).x), (fp :: Point).y - (hp :: Point).y)
     end
     local from = e.base or e.door or (if e.goal ~= nil then (e.goal :: Goal).p else nil)
-    local aside = if door and from ~= nil then Net.aside(e.path, from :: Point) else nil
-    if aside ~= nil and not off_road(aside :: Point) then
-        aside = nil
+    local aside: Point? = nil
+    local stepped = "no place aside off the road"
+    if door and from ~= nil then
+        for _, back in ASIDE do
+            local q = Net.aside(e.path, from :: Point, back)
+            if q ~= nil and off_road(q :: Point) then
+                aside, stepped = q, string.format("steps aside %.1f m back", back)
+                break
+            end
+        end
     end
     e.phase, e.hidden = "net", 0
     local n = Net.begin(e.ped, e.why or "?", known_by(e, fp), if door then e.door_id else nil, aside, h,
         if player ~= nil then position(player) else nil)
+    if door then
+        log("NET " .. stepped)
+    end
     if tries ~= nil then
         n.tries = math.min(n.tries, tries)
     end
@@ -732,14 +820,22 @@ local function plan_tick(e: Leaving, dt: number)
     e.ask = nil
     e.ask_t = 0
     local b = e.base or e.cands[e.ci]
-    if state == "found" and walk ~= nil then
-        local w = walk :: Nav.Walk
+    local side = if e.csides ~= nil then (e.csides :: { number })[e.ci] or 1 else 1
+    local function fits(w: Nav.Walk): (boolean, number)
         local last = w.points[#w.points]
-        local side = if e.csides ~= nil then (e.csides :: { number })[e.ci] or 1 else 1
         local ahead = ((last.x - b.x) * e.nx + (last.y - b.y) * e.ny) * side
-        if distance(last, b) <= PATH_END_DOOR and math.abs(last.z - b.z) <= APPROACH_RISE and ahead >= APPROACH_BEHIND
-            and w.length <= PATH_LONGEST then
-            if not clear_way(e, w, string.format("approach point %d", e.ci)) then
+        return distance(last, b) <= PATH_END_DOOR and math.abs(last.z - b.z) <= APPROACH_RISE and ahead >= APPROACH_BEHIND
+            and w.length <= PATH_LONGEST, ahead
+    end
+    local what = string.format("approach point %d", e.ci)
+    local found = if state == "found" then walk else nil
+    local as_found = if found ~= nil and fits(found :: Nav.Walk) then nil else way_as_found(e, what)
+    if as_found ~= nil or found ~= nil then
+        local w = (as_found or found) :: Nav.Walk
+        local last = w.points[#w.points]
+        local good, ahead = fits(w)
+        if good then
+            if as_found == nil and not clear_way(e, w, what) then
                 return
             end
             e.target, e.path = last, w.points
@@ -761,7 +857,7 @@ local function plan_tick(e: Leaving, dt: number)
     else
         log(string.format("approach point %d: %s", e.ci, state))
     end
-    next_goal(e, string.format("approach point %d", e.ci))
+    next_goal(e, what)
     if e.ci > APPROACH_FRONT and e.near_end ~= nil then
         e.ci = #e.cands + 1
     end
@@ -779,6 +875,9 @@ local function spot_taken(e: Leaving, fp: Point): boolean
     end
     table.remove(goals, e.ci)
     Walk.forget(e.ped)
+    if e.phase == "spot_start" then
+        call("TASK::CLEAR_PED_TASKS", "h,b->", e.ped, false)
+    end
     for i, o in goals do
         if o.spot ~= nil and not Scen.taken(e.ped, o.spot :: Drops.Spot) then
             log(string.format("spot %08X is taken: to another one", (s :: Drops.Spot).scenario))
@@ -837,14 +936,19 @@ local function yard_plan_tick(e: Leaving, dt: number)
     e.ask_t = 0
     local g = goals[e.ci]
     local what = if g.spot ~= nil then string.format("spot %08X", (g.spot :: Drops.Spot).scenario) else "back"
-    if state == "found" and walk ~= nil then
-        local w = walk :: Nav.Walk
+    local function fits(w: Nav.Walk): boolean
+        local last = w.points[#w.points]
+        return distance(last, g.p) <= (if g.spot ~= nil then SPOT_END elseif g.hand then HAND_END else BACK_END)
+            and math.abs(last.z - g.p.z) <= YARD_RISE and w.length <= PATH_LONGEST
+    end
+    local found = if state == "found" then walk else nil
+    local as_found = if found ~= nil and fits(found :: Nav.Walk) then nil else way_as_found(e, "house without a door, " .. what)
+    if as_found ~= nil or found ~= nil then
+        local w = (as_found or found) :: Nav.Walk
         local last = w.points[#w.points]
         local d = distance(last, g.p)
-        if d <= (if g.spot ~= nil then SPOT_END elseif g.hand then HAND_END else BACK_END)
-            and math.abs(last.z - g.p.z) <= YARD_RISE
-            and w.length <= PATH_LONGEST then
-            if not clear_way(e, w, "house without a door, " .. what) then
+        if fits(w) then
+            if as_found == nil and not clear_way(e, w, "house without a door, " .. what) then
                 return
             end
             e.goal, e.target, e.path = g, last, w.points
@@ -1066,41 +1170,174 @@ local function watch_tick(dt: number)
 end
 
 -- Danger near a fare on foot after the ride (user 12-15: one walked on unmoved through a shoot-out and was run over):
--- the game's own judgement, read off the people around (fleeing, shooting) and explosions. The fare is then let go and
--- reacts as any passer-by; the calm they keep while leaving is only against attacking the player (12-10).
+-- shots, an explosion, a fight, read off the people around. Someone who only runs away is none (user 12-18: that ended
+-- three rides in some 25, seconds after the fare appeared). The fare is then let go and reacts as any passer-by; the
+-- calm they keep while leaving is only against attacking the player (12-10).
 local DANGER_RANGE = 40
 M.DANGER_EVERY = 0.5
+-- IS_PED_IN_COMBAT with nobody named: in combat with anyone, as the game's scripts ask it (131 of 135 calls)
+local NOBODY = string.rep("\0", 16)
 local danger_t = 0
 function M.danger(p: Point, player: string?): string?
     local okx, boom = call("FIRE::IS_EXPLOSION_IN_SPHERE", "i32,v3,f32->b", -1, p.x, p.y, p.z, DANGER_RANGE)
     if okx and boom == true then
         return "an explosion"
     end
-    if player ~= nil then
-        local pp = position(player)
+    local pp = if player ~= nil then position(player :: string) else nil
+    if pp ~= nil and distance(pp :: Point, p) <= DANGER_RANGE then
         local oks, shooting = call("PED::IS_PED_SHOOTING", "h->b", player)
-        if oks and shooting == true and pp ~= nil and distance(pp :: Point, p) <= DANGER_RANGE then
+        if oks and shooting == true then
             return "the player shooting"
         end
-    end
-    for _, ped in Peds.walkers(p.x, p.y, p.z, DANGER_RANGE, true) do
-        local oks, shooting = call("PED::IS_PED_SHOOTING", "h->b", ped)
-        if oks and shooting == true then
-            return "someone shooting"
+        local okm, melee = call("PED::IS_PED_IN_MELEE_COMBAT", "h->b", player)
+        if okm and melee == true then
+            return "the player fighting"
         end
-        local okf, fleeing = call("PED::IS_PED_FLEEING", "h->b", ped)
-        if okf and fleeing == true then
-            return "someone fleeing"
+    end
+    -- asked twice a second: two calls a person, who it is only of the few who shoot or fight
+    for _, ped in Peds.scan(p.x, p.y, p.z, DANGER_RANGE, Peds.PED_TYPE).handles do
+        local oks, shooting = call("PED::IS_PED_SHOOTING", "h->b", ped)
+        local okc, fighting = call("PED::IS_PED_IN_COMBAT", "h,h->b", ped, NOBODY)
+        if ((oks and shooting == true) or (okc and fighting == true)) and Peds.ordinary(ped, true) then
+            return if oks and shooting == true then "someone shooting" else "someone fighting"
         end
     end
     return nil
 end
 
+-- What was planned for a fare who leaves in another way.
+local function unplan(ped: string)
+    local e, at = leaving_of(ped)
+    if e ~= nil then
+        Nav.drop(e.ask)
+        Inside.drop(e.inside)
+        table.remove(leaving, at)
+    end
+    Walk.forget(ped)
+    unwaiting[ped] = nil
+end
+
 -- Out of our hands, to react to the danger as the game's people do.
 function M.flee(ped: string)
-    Walk.forget(ped)
+    unplan(ped)
     call("TASK::CLEAR_PED_TASKS", "h,b->", ped, false)
     let_go(ped)
+end
+
+-- Dead, or gone from the world: the body is the game's again (kept as ours it lay there for good).
+function M.lost(ped: string)
+    unplan(ped)
+    if exists(ped) then
+        let_go(ped)
+    else
+        Mind.forget(ped)
+    end
+end
+
+-- Dragged out of the cab by the driver (user 12-18: such a fare stood by, their events blocked, and got in again 16 s
+-- later as if nothing had happened). Never a passenger again: once on their feet they get away, face the driver, or
+-- fight for the car and drive off in it (ober_mind).
+function M.dragged(ped: string, cab: string?)
+    if not exists(ped) then
+        return
+    end
+    unplan(ped)
+    local e = new_leaving(ped, cab, nil, nil, nil, false)
+    e.phase, e.why, e.stranded = "dragged", nil, true
+    table.insert(leaving, e)
+end
+
+-- On their feet this long before they act (a task given while they are pulled or lie there is lost); acted on at the
+-- latest after DRAGGED_LIMIT, and a pull that never ended outside ends by their own getting out then.
+local DRAGGED_UP, DRAGGED_LIMIT = 0.5, 10
+local function dragged_tick(e: Leaving, dt: number): boolean
+    local okj, pulled = call("PED::IS_PED_BEING_JACKED", "h->b", e.ped)
+    local okr, down = call("PED::IS_PED_RAGDOLL", "h->b", e.ped)
+    e.up = if (okj and pulled == true) or (okr and down == true) then 0 else (e.up or 0) + dt
+    if (e.up :: number) < DRAGGED_UP and e.t - (e.out_at or e.t) < DRAGGED_LIMIT then
+        return false
+    end
+    Mind.itself(e.ped)
+    local answer = Mind.dragged(e.ped)
+    if answer == "confront" and Mind.confront(e.ped) then
+        e.phase, e.calm, e.since = "confront", 0, e.t
+        return false
+    end
+    if answer == "car" and e.cab ~= nil and exists(e.cab) then
+        Mind.fight(e.ped)
+        e.phase, e.since, e.wheel_at = "car", e.t, nil
+        log("fare fights the driver for the cab")
+        return false
+    end
+    Mind.flee(e.ped)
+    log(string.format("fare gets away from the driver %.0f s after being dragged out: the game's from now on", e.t))
+    let_go(e.ped)
+    return true
+end
+
+-- They fight this long, then go for the wheel; at once when the driver sits there (they pull them out in turn) or is
+-- this far from the cab. With the cab this far away, or after CAR_LIMIT, there is nothing to fight for. The drive is
+-- the game's own pair of speed and flags for someone who takes a car at the roadside.
+local CAR_FIGHT, CAR_FREE, CAR_LOST, CAR_LIMIT = 8, 6, 40, 45
+-- Beaten off (knocked down, pushed from the door) their task is gone: one stood by the cab for 33 s until the limit
+-- (user 12-18). Standing still, not fighting and not getting in for this long, they make their next move: the wheel
+-- once more, and beaten off again they run.
+local CAR_IDLE, CAR_TRIES = 1.5, 2
+local function to_the_wheel(e: Leaving, cab: string)
+    e.wheel_at, e.tries, e.idle = e.t, (e.tries or 0) + 1, 0
+    call("TASK::TASK_ENTER_VEHICLE", "h,h,i32,i32,f32,i32->", e.ped, cab, 20000, -1, 2.0, 0)
+    call("PED::SET_PED_KEEP_TASK", "h,b->", e.ped, true)
+end
+
+local function car_tick(e: Leaving, fp: Point?, here: Point?, dt: number): boolean
+    local cab = e.cab :: string
+    local cp = if exists(cab) then position(cab) else nil
+    local fought = e.t - (e.since or e.t)
+    if fp == nil or cp == nil or distance(fp :: Point, cp :: Point) > CAR_LOST or fought > CAR_LIMIT then
+        log(string.format("fare without the cab after %.0f s (%s): the game's from now on", fought,
+            if fought > CAR_LIMIT then "never at the wheel" else "it is gone"))
+        let_go(e.ped)
+        return true
+    end
+    local okd, driver = call("VEHICLE::GET_PED_IN_VEHICLE_SEAT", "h,i32->h", cab, -1)
+    if okd and driver == e.ped then
+        call("TASK::TASK_VEHICLE_DRIVE_WANDER", "h,h,f32,i32,b->", e.ped, cab, 50.0, 1065091, false)
+        call("PED::SET_PED_KEEP_TASK", "h,b->", e.ped, true)
+        log(string.format("fare drives off in the cab %.0f s after being dragged out: the game's from now on", e.t))
+        let_go(e.ped)
+        return true
+    end
+    local player = H.player_ped()
+    local okr, down = call("PED::IS_PED_RAGDOLL", "h->b", e.ped)
+    local okc, fighting = call("PED::IS_PED_IN_COMBAT", "h,h->b", e.ped, player or e.ped)
+    local okb, boarding = call("PED::IS_PED_IN_VEHICLE", "h,h,b,b,b->b", e.ped, cab, true, false, false)
+    local okv, v = call("ENTITY::GET_ENTITY_SPEED", "h->f32", e.ped)
+    local busy = (okr and down == true) or (okc and fighting == true) or (okb and boarding == true)
+        or (okv and type(v) == "number" and v > 0.5)
+    e.idle = if busy then 0 else (e.idle or 0) + dt
+    if e.wheel_at == nil then
+        local at_wheel = okd and player ~= nil and driver == player
+        local away = here == nil or distance(here :: Point, cp :: Point) > CAR_FREE
+        local over = (e.idle :: number) >= CAR_IDLE
+        if at_wheel or away or over or fought > CAR_FIGHT then
+            to_the_wheel(e, cab)
+            log(string.format("fare goes for the wheel after %.0f s of the fight (%s)", fought,
+                if at_wheel then "the driver sits there" elseif away then "the driver is away from the cab"
+                elseif over then "the fight is over" else "long enough"))
+        end
+    elseif (e.idle :: number) >= CAR_IDLE then
+        if (e.tries or 1) < CAR_TRIES then
+            to_the_wheel(e, cab)
+            log(string.format("fare goes for the wheel again (try %d), beaten off the first time", e.tries or 0))
+        else
+            Mind.flee(e.ped)
+            log(string.format("fare beaten off the cab %d times, %.0f s after being dragged out: gets away, the game's from now on",
+                e.tries or 0, e.t))
+            let_go(e.ped)
+            return true
+        end
+    end
+    return false
 end
 
 local function net_end(e: Leaving, how: string)
@@ -1142,6 +1379,7 @@ local function pressed(e: Leaving, how: string): boolean
     end
     Walk.forget(e.ped)
     Nav.drop(e.ask)
+    Inside.drop(e.inside)
     e.ask = nil
     net_end(e, answer)
     call("TASK::CLEAR_PED_TASKS", "h,b->", e.ped, false)
@@ -1190,6 +1428,7 @@ function M.tick(dt: number)
         if not exists(e.ped) then
             Walk.forget(e.ped)
             Nav.drop(e.ask)
+            Inside.drop(e.inside)
             table.remove(leaving, i)
             continue
         end
@@ -1205,7 +1444,7 @@ function M.tick(dt: number)
         -- out = no longer in the car at all (a task given during the exit animation would cut it off)
         local inside = false
         if e.cab ~= nil and exists(e.cab) then
-            local oki, s = call("PED::IS_PED_IN_VEHICLE", "h,h,b->b", e.ped, e.cab :: string, false)
+            local oki, s = call("PED::IS_PED_IN_VEHICLE", "h,h,b,b,b->b", e.ped, e.cab :: string, false, false, false)
             inside = oki and s == true
         end
         if not inside and e.out_at == nil then
@@ -1226,7 +1465,13 @@ function M.tick(dt: number)
                 linger(e, e.why or "no walk to the door")
             end
         end
-        if e.out_at ~= nil and e.phase ~= "enter" and e.phase ~= "confront" and e.phase ~= "wander" then
+        if e.phase == "dragged" and e.out_at == nil and e.t > DRAGGED_LIMIT and not e.told_out and e.cab ~= nil then
+            e.told_out = true
+            log(string.format("dragged, but still in the cab after %d s: told to get out", DRAGGED_LIMIT))
+            call("TASK::TASK_LEAVE_VEHICLE", "h,h,i32,u64,u64,u64,i32->", e.ped, e.cab :: string, 0, 0, 0, 0, 0)
+        end
+        local theirs = e.phase == "dragged" or e.phase == "car"
+        if e.out_at ~= nil and not theirs and e.phase ~= "enter" and e.phase ~= "confront" and e.phase ~= "wander" then
             local pp = position(e.ped)
             local how = if pp ~= nil then Mind.pressed(e.ped, pp :: Point, dt, e.home == true) else nil
             if how ~= nil and pressed(e, how :: string) then
@@ -1234,7 +1479,7 @@ function M.tick(dt: number)
                 continue
             end
         end
-        if look and e.out_at ~= nil then
+        if look and e.out_at ~= nil and not theirs then
             local busy = Mind.busy(e.ped)
             if busy ~= nil then
                 log(string.format("fare %s by themselves (%s after %.0f s): the game's from now on", busy :: string, e.phase,
@@ -1242,6 +1487,7 @@ function M.tick(dt: number)
                 net_end(e, busy :: string)
                 Walk.forget(e.ped)
                 Nav.drop(e.ask)
+                Inside.drop(e.inside)
                 let_go(e.ped)
                 table.remove(leaving, i)
                 continue
@@ -1251,9 +1497,7 @@ function M.tick(dt: number)
             if why ~= nil then
                 log(string.format("danger near the fare (%s, %s after %.0f s): let go, reacts as any passer-by", why,
                     e.phase, e.t))
-                Nav.drop(e.ask)
                 M.flee(e.ped)
-                table.remove(leaving, i)
                 continue
             end
         end
@@ -1276,7 +1520,21 @@ function M.tick(dt: number)
             end
             continue
         end
+        if e.phase == "dragged" or e.phase == "car" then
+            if (if e.phase == "dragged" then dragged_tick(e, dt) else car_tick(e, fp, here, dt)) then
+                table.remove(leaving, i)
+            end
+            continue
+        end
+        if e.phase == "strand" then
+            strand_tick(e, dt)
+            continue
+        end
         if e.phase == "spot_start" then
+            -- the action takes 5 to 10 s to start: someone of the game's may step onto the spot meanwhile (12-17, Fort Acid)
+            if fp ~= nil and not e.beside and e.ask_t + dt >= SPOT_POLL and not Scen.running(e.ped) and spot_taken(e, fp :: Point) then
+                continue
+            end
             spot_check(e, dt)
             continue
         end
@@ -1294,13 +1552,13 @@ function M.tick(dt: number)
                 if (e.hidden >= HIDDEN_SECONDS and (e.phase == "behind" or far_off(here, fp))) or not seen then
                     log(string.format("fare gone behind the house after %.0f s (%s, %s)", e.t,
                         if seen then how else "far from the player", e.phase))
-                    gone_in(e.ped)
+                    gone_in(e)
                     table.remove(leaving, i)
                     continue
                 end
             elseif not seen then
                 log(string.format("fare gone on the way to the spot after %.0f s (far from the player)", e.t))
-                gone_in(e.ped)
+                gone_in(e)
                 table.remove(leaving, i)
                 continue
             end
@@ -1317,12 +1575,15 @@ function M.tick(dt: number)
                     local short = if fp ~= nil then distance(fp :: Point, g.p) else -1
                     if g.spot ~= nil then
                         log(string.format("walk to the spot: %s, %.1f m from it", state, short))
+                        if fp ~= nil and spot_taken(e, fp :: Point) then
+                            continue
+                        end
                         at_spot(e, g.spot :: Drops.Spot)
                     else
                         e.phase = "behind"
                         -- doing something there, as fares waiting by the road do (pacing looked like standing about)
                         local okh, h = call("ENTITY::GET_ENTITY_HEADING", "h->f32", e.ped)
-                        local sc = WAITS[math.random(1, #WAITS)]
+                        local sc = Scen.standing()
                         local ok = Scen.here(e.ped, sc, if okh and type(h) == "number" then h else 0)
                         log(string.format("fare behind the house (%s, %.1f m from the back point, scenario %08X: %s): "
                             .. "stays until out of view", state, short, sc, tostring(ok)))
@@ -1342,7 +1603,7 @@ function M.tick(dt: number)
                     if here ~= nil then distance(here, fp) else SIGHT)
             if how ~= nil then
                 log(string.format("fare gone inside after %.0f s (%s)", e.t, how))
-                gone_in(e.ped)
+                gone_in(e)
                 table.remove(leaving, i)
             end
             continue
@@ -1359,7 +1620,7 @@ function M.tick(dt: number)
                 wait_at(e)
             elseif not seen then
                 log(string.format("fare went in after %.0f s (out of sight)", e.t))
-                gone_in(e.ped)
+                gone_in(e)
                 table.remove(leaving, i)
             elseif state == "stuck" and e.ahead and fp ~= nil and e.door ~= nil then
                 -- planned from the stop, not from where the fare got out: once more from here
@@ -1405,7 +1666,7 @@ function M.tick(dt: number)
                     Net.ended(e.net :: Net.Net, "out of view, " .. (e.net :: Net.Net).step)
                 end
                 log(string.format("fare gone out of view after %.0f s (%s)", e.t, e.phase))
-                gone_in(e.ped)
+                gone_in(e)
                 table.remove(leaving, i)
             end
             continue
@@ -1423,11 +1684,17 @@ function M.tick(dt: number)
     end)
 end
 
+-- How many fares are on foot after their ride, for the log.
+function M.on_foot(): number
+    return #leaving
+end
+
 -- Script unload: every fare still leaving becomes an ordinary ped.
 function M.let_all_go()
     for _, e in leaving do
         Walk.forget(e.ped)
         Nav.drop(e.ask)
+        Inside.drop(e.inside)
         pcall(let_go, e.ped)
     end
     leaving = {}

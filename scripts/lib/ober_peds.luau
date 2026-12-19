@@ -57,27 +57,29 @@ local function flag(name: string, sig: string, ...: any): boolean
     return ok and yes == true
 end
 
--- Living, visible people on foot within `radius`, nearest first: humans only, no protagonists, no mission
--- entities; with `cars`, people in vehicles too.
-function M.walkers(x: number, y: number, z: number, radius: number, cars: boolean?): { string }
-    local player = H.player_ped()
-    local scan = M.scan(x, y, z, radius, M.PED_TYPE)
+-- One of the living, visible people the game put there: human, no protagonist, no mission entity; with `cars` also
+-- someone in a vehicle. Up to nine calls: asked of as few as can be (a scan of a street in town with these tests on
+-- everybody took 17 to 21 ms in one frame, at every fare, 12-18).
+function M.ordinary(ped: string, cars: boolean?): boolean
+    local okm, model = pcall(vise.native.call, "ENTITY::GET_ENTITY_MODEL", "h->u64", ped)
+    return ped ~= H.player_ped() and okm and not M.PLAYER_MODELS[model :: string]
+        and flag("ENTITY::IS_ENTITY_A_PED", "h->b", ped)
+        and flag("PED::IS_PED_HUMAN", "h->b", ped)
+        and flag("ENTITY::IS_ENTITY_VISIBLE", "h->b", ped)
+        and not flag("ENTITY::IS_ENTITY_A_MISSION_ENTITY", "h->b", ped)
+        and not flag("PED::IS_PED_A_PLAYER", "h->b", ped)
+        and (cars == true or not flag("PED::IS_PED_IN_ANY_VEHICLE", "h,b,b,b->b", ped, false, false, false))
+        and not flag("PED::IS_PED_DEAD_OR_DYING", "h,b->b", ped, true)
+end
+
+-- Everybody within `radius`, nearest first, untested.
+local function nearest(x: number, y: number, z: number, radius: number): { string }
     local list: { { ped: string, d: number } } = {}
-    for _, ped in scan.handles do
-        local okm, model = pcall(vise.native.call, "ENTITY::GET_ENTITY_MODEL", "h->u64", ped)
-        if ped ~= player and okm and not M.PLAYER_MODELS[model :: string]
-            and flag("ENTITY::IS_ENTITY_A_PED", "h->b", ped)
-            and flag("PED::IS_PED_HUMAN", "h->b", ped)
-            and flag("ENTITY::IS_ENTITY_VISIBLE", "h->b", ped)
-            and not flag("ENTITY::IS_ENTITY_A_MISSION_ENTITY", "h->b", ped)
-            and not flag("PED::IS_PED_A_PLAYER", "h->b", ped)
-            and (cars or not flag("PED::IS_PED_IN_ANY_VEHICLE", "h,b,b,b->b", ped, false, false, false))
-            and not flag("PED::IS_PED_DEAD_OR_DYING", "h,b->b", ped, true) then
-            local ok, px, py = H.entity_coords(ped)
-            if ok then
-                local dx, dy = px - x, py - y
-                table.insert(list, { ped = ped, d = dx * dx + dy * dy })
-            end
+    for _, ped in M.scan(x, y, z, radius, M.PED_TYPE).handles do
+        local ok, px, py = H.entity_coords(ped)
+        if ok then
+            local dx, dy = px - x, py - y
+            table.insert(list, { ped = ped, d = dx * dx + dy * dy })
         end
     end
     table.sort(list, function(a, b)
@@ -86,6 +88,17 @@ function M.walkers(x: number, y: number, z: number, radius: number, cars: boolea
     local out = {}
     for _, e in list do
         table.insert(out, e.ped)
+    end
+    return out
+end
+
+-- Living, visible people on foot within `radius`, nearest first (`M.ordinary`).
+function M.walkers(x: number, y: number, z: number, radius: number, cars: boolean?): { string }
+    local out = {}
+    for _, ped in nearest(x, y, z, radius) do
+        if M.ordinary(ped, cars) then
+            table.insert(out, ped)
+        end
     end
     return out
 end
@@ -117,13 +130,20 @@ function M.describe(ped: string): string
         tostring(flag("ENTITY::IS_ENTITY_A_MISSION_ENTITY", "h->b", ped)))
 end
 
+local NEAR = 40
 -- The nearest ordinary passer-by, whose model and clothes a fare may have: nobody at work, no police, no gang (33 of 178
 -- fares had come in a worker's or policeman's clothes). `cars`: also someone in a vehicle.
 function M.passer_by(x: number, y: number, z: number, radius: number, cars: boolean?): string?
-    for _, ped in M.walkers(x, y, z, radius, cars) do
-        local ok, model = pcall(vise.native.call, "ENTITY::GET_ENTITY_MODEL", "h->u64", ped)
-        if ok and Passers[model :: string] then
-            return ped
+    -- close by first: in town that is a handful of people, and the first who fits ends the search
+    for _, r in { math.min(radius, NEAR), radius } do
+        for _, ped in nearest(x, y, z, r) do
+            local ok, model = pcall(vise.native.call, "ENTITY::GET_ENTITY_MODEL", "h->u64", ped)
+            if ok and Passers[model :: string] and M.ordinary(ped, cars) then
+                return ped
+            end
+        end
+        if r == radius then
+            break
         end
     end
     return nil

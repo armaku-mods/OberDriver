@@ -1,5 +1,29 @@
 # Changelog
 
+## 0.4.1
+
+New
+- The app in a new look: dark cards, grey icons and the photo of your most visited area.
+- Fares greet you as they walk up to the car, some with a wave, and say goodbye once they are out.
+- Pull a fare out of the car and the ride is over: they run, face you or fight you for the car.
+- A fare whose ride breaks off takes out the phone and walks away.
+
+Changes
+- Needs VISE 0.9.0 or newer.
+- Better performance.
+- You have to stay closer to your car than before.
+- A destroyed or lost car ends the shift. So does pulling a fare out.
+- Only shots, explosions and fights scare a fare away. People running past no longer do.
+- 1,375 points: one behind a guarded gate is out.
+- The drop point list is now under CC BY 4.0: free to use, with credit. The code stays MIT.
+
+Fixes
+- The Ober Driver tile sometimes opened the plain Settings screen.
+- Fares stood still when things blocked their way to the door.
+- Fares stopped in a shop's doorway instead of going in.
+- The route did not come back after setting and removing a waypoint in one look at the map.
+- Some rides were shorter or longer than 0.5 to 7 km.
+
 ## 0.4.0
 
 New

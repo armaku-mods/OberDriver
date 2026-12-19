@@ -231,10 +231,40 @@ local function clock_tick()
         if okp then tostring(ms) else "?"))
 end
 
+-- Ober must never be what makes the game stutter (user 12-18): a tick of ours that takes long says so, with what the
+-- ride was doing.
+local SLOW_MS, SLOW_EVERY, MEAN_EVERY = 4, 10, 60
+local slow_at, slow_n, slow_worst = 0, 0, 0
+local mean_at, mean_sum, mean_n, mean_worst = MEAN_EVERY, 0, 0, 0
+local function slow_tick(began: number)
+    local ms = (vise.time.clock() - began) * 1000
+    mean_sum += ms
+    mean_n += 1
+    mean_worst = math.max(mean_worst, ms)
+    if U.clock >= mean_at then
+        mean_at = U.clock + MEAN_EVERY
+        log(string.format("ticks: %.2f ms each on average, the longest %.1f, over %d (%s, %s on foot)", mean_sum / mean_n, mean_worst,
+            mean_n, Ride.doing(), tostring(Fare.on_foot())))
+        mean_sum, mean_n, mean_worst = 0, 0, 0
+    end
+    if ms < SLOW_MS then
+        return
+    end
+    slow_n += 1
+    slow_worst = math.max(slow_worst, ms)
+    if U.clock >= slow_at then
+        slow_at = U.clock + SLOW_EVERY
+        log(string.format("slow tick: %.1f ms (%d over %d ms since the last line, the worst %.1f; %s, %s on foot)", ms, slow_n,
+            SLOW_MS, slow_worst, Ride.doing(), tostring(Fare.on_foot())))
+        slow_n, slow_worst = 0, 0
+    end
+end
+
 vise.on_tick(function(dt)
     if not vise.native.available() then
         return
     end
+    local began = vise.time.clock()
     -- Paused (pause menu, map): the world stands, so do our clock and the ride's, fare's and doors' logic (in the map
     -- a seat check read "not sitting" every 2 s and sent the seated fare round to another seat, session 53); an
     -- offer holds itself.
@@ -265,8 +295,13 @@ vise.on_tick(function(dt)
     Fare.tick(dt)
     Voice.tick()
     Ride.ride_tick(dt)
+    local dismissed = Ride.dismissal()
+    if dismissed ~= nil then
+        go_offline(dismissed, Text.get(Text.SIGNED_OUT), true)
+    end
     Doors.tick(dt)
     Line.tick(dt)
+    slow_tick(began)
 end)
 
 vise.on_unload(function(_reason)

@@ -25,12 +25,15 @@ M.AVAILABLE = { hash = 0x288B5BB3, en = "Available" } :: Label
 M.SIGNED_OUT = { hash = 0xF63E6AFE, en = "Signed Out" } :: Label
 M.STATUS = { hash = 0x58BD1579, en = "Status" } :: Label
 M.START = { hash = 0xE5DE51EA, en = "Start" } :: Label
+M.BEGIN = { hash = 0x567063BB, en = "Begin" } :: Label
 M.QUIT = { hash = 0x02B018E2, en = "Quit" } :: Label
 M.JOBS_DONE = { hash = 0x48C346A9, en = "Jobs Completed" } :: Label
+M.COMPLETED = { hash = 0x0A4C5BC0, en = "Completed" } :: Label
 M.EARNINGS = { hash = 0x2C965A4F, en = "Earnings" } :: Label
 M.TODAY = { hash = 0xD342A479, en = "Today" } :: Label
 M.OVERVIEW = { hash = 0x3A38040B, en = "Overview" } :: Label
 M.DISTANCE_TRAVELED = { hash = 0x6E2DB55E, en = "Distance Traveled" } :: Label
+M.DISTANCE = { hash = 0x469FD60A, en = "Distance" } :: Label
 M.WINNING_STREAK = { hash = 0x0DFC3559, en = "Winning Streak" } :: Label
 M.MOST_VISITED = { hash = 0x31BAD337, en = "Most Visited Locations" } :: Label
 M.TIP = { hash = 0x0C038BB2, en = "TIP" } :: Label
@@ -67,6 +70,19 @@ function M.get(l: Label): string
     return M.words_of(l.hash) or l.en
 end
 
+-- The word on the button that starts a shift. Where the game's "Start" is not that very word, it is said of an engine
+-- in some languages (Russian, Portuguese, Korean); its "Begin" is right in all of them.
+function M.start(): string
+    local words = M.get(M.START)
+    return if words == "Start" then words else M.get(M.BEGIN)
+end
+
+-- Which of the Noto Sans faces the game's language needs, told by its word for "Begin"; nil where Inter has it all.
+local CJK = { ["开始"] = "sc", ["開始"] = "tc", ["始める"] = "ja", ["시작"] = "ko" } :: { [string]: string }
+function M.cjk(): string?
+    return CJK[M.get(M.BEGIN)]
+end
+
 -- A label with ~1~ filled by `arg`.
 function M.fill(l: Label, arg: string): string
     local template = M.get(l)
@@ -95,7 +111,7 @@ local function style(): MoneyStyle
     local s: MoneyStyle = { before = "$", after = "", sep = "," }
     local words = M.words_of(MONEY_SAMPLE)
     if words ~= nil then
-        local pre, sep, post = string.match(words, "(%$?)5([^%d]+)000([^%a%d]*)")
+        local pre, sep, post = string.match(words, "(%$?)5([^%d]*)000([\xC2\xA0\xE2\x80\xAF%s]*%$?)")
         if pre ~= nil then
             s.sep = sep :: string
             if pre == "" then

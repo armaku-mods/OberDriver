@@ -17,8 +17,7 @@ export type Net = { key: string, why: string, facts: string, step: string, t: nu
     facing: number, door: string?, door_t: number, tries: number, near: number, on: boolean, anchor: Point?, moved: number }
 type Fall = { n: number, why: string, facts: string, ended: string }
 
-local PHONE = 0xA98783F1 -- stand_cellphone
-local ASIDE, ASIDE_LIMIT = 3.5, 10
+local ASIDE_LIMIT = 10
 local PHONE_LO, PHONE_HI = 8, 14
 local DOOR_EVERY, DOOR_TRIES = 1, 2
 -- The player this near for this long: the fare is in their way and goes on.
@@ -63,12 +62,12 @@ function M.ended(n: Net, how: string)
     keep(n, how)
 end
 
--- Where to wait clear of the door: ASIDE metres back along the walk that led to it, not down its stairs.
-function M.aside(path: { Point }?, door: Point): Point?
+-- Where to wait clear of the door: `back` metres back along the walk that led to it, not down its stairs.
+function M.aside(path: { Point }?, door: Point, back: number): Point?
     if path == nil or #path < 2 then
         return nil
     end
-    local left = ASIDE
+    local left = back
     local best: Point? = nil
     for i = #path, 2, -1 do
         local a, b = path[i], path[i - 1]
@@ -91,7 +90,7 @@ end
 
 local function take_phone(ped: string, n: Net)
     n.step, n.st, n.near = "phone", 0, 0
-    Scen.here(ped, PHONE, n.facing)
+    Scen.here(ped, Scen.PHONE, n.facing)
 end
 
 -- `at`: the door (or the stop) the point is known by; `aside`: where they step to first, when a door is to be kept free.
@@ -101,11 +100,11 @@ function M.begin(ped: string, why: string, at: Point, door: string?, aside: Poin
         -- tried again only when the lock was in the way: one that just does not move stays so
         tries = if door ~= nil and Doors.locked(door) == true then DOOR_TRIES else 0, near = 0,
         on = false, anchor = nil, moved = 0 }
-    n.facts = string.format("%s, player %s off, %02d h", if door ~= nil then Doors.facts(door, at) else "no door object",
+    n.facts = string.format("%s, player %s off, %02d h", if door ~= nil then Doors.facts(door, at) else "no door looked at",
         if player ~= nil then string.format("%.0f m", distance(player, at)) else "?", M.hour())
     log(string.format("NET %s at %s: %s", why, n.key, n.facts))
     keep(n, "")
-    Scen.ahead(ped, PHONE)
+    Scen.ahead(ped, Scen.PHONE)
     if aside ~= nil and Walk.start(ped, aside, 0.5) then
         n.step = "aside"
     else

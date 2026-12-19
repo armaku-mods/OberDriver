@@ -28,6 +28,10 @@ local TIMID: { [number]: string } = {
 local AGGRESSIVE = 0xC91D8B07 -- "aggressive", an interaction personality
 -- Anyone else: how often they stand their ground, at their own house and elsewhere.
 local BRAVE_HOME, BRAVE_AWAY = 0.65, 0.3
+-- Dragged out of the cab by the driver (user 12-18: they get away, or face the driver, or treat the car as theirs and
+-- fight for it to get away in it). The timid get away; of the aggressive (three of five fares on 12-18) this share takes
+-- the car and the rest face the driver; anyone else by these shares; the brave never run.
+M.DRAGGED = { flee = 0.4, confront = 0.35, car = 0.25, aggressive_car = 0.5 }
 
 local SHOVE_MS = 500
 local TOUCH_NEAR, TOUCH_SECONDS, PUSH_GAP = 1.8, 0.5, 1.0
@@ -66,6 +70,13 @@ local function itself(ped: string)
         call("PED::SET_PED_RELATIONSHIP_GROUP_DEFAULT_HASH", "h,u32->", ped, group)
         call("PED::SET_PED_RELATIONSHIP_GROUP_HASH", "h,u32->", ped, group)
     end
+end
+M.itself = itself
+
+local function temper(ped: string): (number, number)
+    local okp, who = call("PED::_GET_PED_PERSONALITY", "h->u32", ped)
+    local oki, inter = call("PED::_GET_PED_INTERACTION_PERSONALITY", "h->u32", ped)
+    return if okp and type(who) == "number" then who else 0, if oki and type(inter) == "number" then inter else 0
 end
 
 local function on_foot(ped: string): boolean
@@ -122,10 +133,7 @@ function M.answer(ped: string, own: boolean): string
     if m.answer ~= nil then
         return m.answer :: string
     end
-    local okp, who = call("PED::_GET_PED_PERSONALITY", "h->u32", ped)
-    local oki, inter = call("PED::_GET_PED_INTERACTION_PERSONALITY", "h->u32", ped)
-    local p = if okp and type(who) == "number" then who else 0
-    local i = if oki and type(inter) == "number" then inter else 0
+    local p, i = temper(ped)
     local answer: string, why: string
     if BRAVE[p] or i == AGGRESSIVE then
         answer, why = "confront", "brave"
@@ -139,6 +147,36 @@ function M.answer(ped: string, own: boolean): string
     log(string.format("fare had enough%s: %s (personality %08X, interaction %08X, %s)", if own then " at their house"
         else "", answer, p, i, why))
     return answer
+end
+
+-- "flee", "confront" or "car", for someone the driver dragged out of the cab.
+function M.dragged(ped: string): string
+    local p, i = temper(ped)
+    local answer: string, why: string
+    if TIMID[p] ~= nil then
+        answer, why = "flee", TIMID[p]
+    elseif i == AGGRESSIVE then
+        answer, why = if math.random() < M.DRAGGED.aggressive_car then "car" else "confront", "aggressive"
+    else
+        local s = M.DRAGGED
+        local flee = if BRAVE[p] then 0 else s.flee
+        local r = math.random() * (flee + s.confront + s.car)
+        answer = if r < flee then "flee" elseif r < flee + s.confront then "confront" else "car"
+        why = if BRAVE[p] then "brave" else "by chance"
+    end
+    log(string.format("fare dragged out of the cab: %s (personality %08X, interaction %08X, %s)", answer, p, i, why))
+    return answer
+end
+
+-- TASK_COMBAT_PED h,h,i32,i32,i32,i32 (from its handler); the one call of the game's scripts with arguments to read
+-- gives the player, then 0, -1, 0 after a flag word, and keeps the task.
+function M.fight(ped: string)
+    local player = H.player_ped()
+    itself(ped)
+    if player ~= nil then
+        call("TASK::TASK_COMBAT_PED", "h,h,i32,i32,i32,i32->", ped, player, 0, 0, -1, 0)
+        call("PED::SET_PED_KEEP_TASK", "h,b->", ped, true)
+    end
 end
 
 -- TASK_CONFRONT h,buf->b: the target's handle, +0x10 flags (2 in most of the scripts' calls), +0x18 an optional list,

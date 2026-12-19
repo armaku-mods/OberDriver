@@ -49,7 +49,8 @@ local since_route = 0
 local route_ok = true
 -- The player's blue waypoint takes the route display from slot 0, and removing it left our route gone (session 52):
 -- while the waypoint is set ours is only remembered (the slot is neither started nor stopped), and started once it
--- is removed.
+-- is removed. No tick comes while the map is open (VISE 0.6.0): a waypoint set and removed in one visit is never
+-- seen, so after every stand-still of the game the route is started again as well.
 local WAYPOINT_CHECK_EVERY = 1
 local since_check = 0
 local waypoint = false
@@ -152,20 +153,24 @@ local function route(p: Point)
 end
 
 local function watch_waypoint(dt: number)
+    local back = U.stood > 0
     since_check += dt
-    if since_check < WAYPOINT_CHECK_EVERY then
+    if since_check < WAYPOINT_CHECK_EVERY and not back then
         return
     end
     since_check = 0
     local okw, w = call("MAP::IS_WAYPOINT_ACTIVE", "->b")
     local on = okw and w == true
-    if on == waypoint then
+    if on ~= waypoint then
+        waypoint = on
+        local okh, has = call("PATH::_HAS_ROUTE_IN_GPS_SLOT", "i32->b", SLOT)
+        log(string.format("player's waypoint %s (route in slot %d: %s)", if on then "set" else "removed", SLOT,
+            if okh then tostring(has) else "?"))
+    elseif not back or on or routed == nil then
         return
+    else
+        log(string.format("the game stood still for %.1f s: our route started again", U.stood))
     end
-    waypoint = on
-    local okh, has = call("PATH::_HAS_ROUTE_IN_GPS_SLOT", "i32->b", SLOT)
-    log(string.format("player's waypoint %s (route in slot %d: %s)", if on then "set" else "removed", SLOT,
-        if okh then tostring(has) else "?"))
     if not on and routed ~= nil then
         local p = routed :: Point
         routed = nil

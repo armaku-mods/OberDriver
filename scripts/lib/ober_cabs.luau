@@ -77,17 +77,11 @@ function M.refused(veh: string): (string?, string)
     return "seat", info
 end
 
--- Seats fares could not reach, per model, kept across game starts: a coupe's rear seats read as there and
--- free (its passenger count read 5), yet nobody gets to them. A seat counts after two misses and is forgiven
--- when a fare sits in it.
-local MISSES_KEY = "ober_seat_misses"
+-- Seats fares could not reach, per model, for this session (kept across game starts until 12-18): a coupe's rear
+-- seats read as there and free (its passenger count read 5), yet nobody gets to them. A seat counts after two misses
+-- and is forgiven when a fare sits in it.
 local misses: { [string]: { [string]: number } } = {}
-do
-    local ok, saved = pcall(vise.storage.get, MISSES_KEY)
-    if ok and type(saved) == "table" then
-        misses = saved :: any
-    end
-end
+pcall(vise.storage.remove, "ober_seat_misses")
 local entering: { [string]: number } = {}
 
 local function model_key(veh: string): string?
@@ -154,15 +148,13 @@ function M.stuck(veh: string, count: number?)
     local m = misses[model] or {}
     m[tostring(seat)] = (m[tostring(seat)] or 0) + (count or 1)
     misses[model] = m
-    pcall(vise.storage.set, MISSES_KEY, misses)
 end
 
 function M.seated(veh: string)
     local model, seat = model_key(veh), entering[veh]
     local m = if model ~= nil then misses[model] else nil
-    if m ~= nil and seat ~= nil and m[tostring(seat)] ~= nil then
+    if m ~= nil and seat ~= nil then
         m[tostring(seat)] = nil
-        pcall(vise.storage.set, MISSES_KEY, misses)
     end
 end
 

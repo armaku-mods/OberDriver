@@ -13,11 +13,12 @@ export type Yard = { back: Point, spots: { Spot }, hand: boolean }
 -- enough (a mailbox house with no house found behind it, a place known by its centre, a door farther than a fare
 -- walks): never a destination. `yard`: a house without a door; its fare goes to a spot on the lot or behind it.
 -- `gate`: a stop on a lane, lot or service road has the point of a public road the route planner starts or ends at
--- (simulated routes find nothing over those roads; the GPS route does). `traffic` at the stop: 0 car park or lane, 1
--- street, 2 main road.
+-- (simulated routes find nothing over those roads; the GPS route does), `gate_m` the metres a cab drives between the two.
+-- `traffic` at the stop: 0 car park or lane, 1 street, 2 main road. `no_way_in`: floor behind the door that the nav mesh does not
+-- join to the ground in front (the game's walk finds no route through): the fare does something outside.
 export type Drop = { home: boolean, mailbox: boolean, pickup_only: boolean, x: number, y: number, z: number,
-    heading: number, door: Point, name: string, area: number, label: number, yard: Yard?, gate: Point?, wait: Point?,
-    long: number, traffic: number }
+    heading: number, door: Point, name: string, area: number, label: number, yard: Yard?, gate: Point?, gate_m: number,
+    wait: Point?, long: number, traffic: number, no_way_in: boolean }
 
 local data = require("ober_drops_all") :: { count: number, homes: number, areas: { number },
     cells: { { [number]: { { any } } } } }
@@ -33,7 +34,7 @@ vise.log(string.format("ober: %d drop points (%d houses, %d places)", M.count, M
 -- Kinds: 0 place, 1 house, 2 house with only a mailbox, 3 place and 4 house without a door near enough, 5 house
 -- without a door (spots on its lot, a point behind it). Fields after the area: name label (0 for a house), gate,
 -- back, spots, 1 when the back point was set by hand, where a fare waits at a pickup, the label of the game's longer
--- name for the place, the stop's traffic + 1 (left out for a street). Open grounds (the mud club) are of kind 5 with a name.
+-- name for the place, the stop's traffic + 1 (left out for a street), 1 for no way in by the door. Open grounds (the mud club) are of kind 5 with a name.
 local function is_home(kind: number): boolean
     return kind == 1 or kind == 2 or kind == 4 or kind == 5
 end
@@ -66,9 +67,11 @@ local function drop_of(r: { any }): Drop
         label = r[10] or 0,
         yard = yard_of(r),
         gate = if type(r[11]) == "table" then { x = r[11][1] / 10, y = r[11][2] / 10, z = r[11][3] / 10 } else nil,
+        gate_m = if type(r[11]) == "table" then r[11][4] or 0 else 0,
         wait = if type(r[15]) == "table" then { x = r[15][1] / 10, y = r[15][2] / 10, z = r[15][3] / 10 } else nil,
         long = r[16] or 0,
         traffic = (r[17] or 2) - 1,
+        no_way_in = r[18] == 1,
     }
 end
 

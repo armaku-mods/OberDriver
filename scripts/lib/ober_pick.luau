@@ -14,8 +14,8 @@ export type Point = { x: number, y: number, z: number }
 -- the log only.
 export type Yard = Drops.Yard
 export type Place = { name: string, x: number, y: number, z: number, front: Point?, door: Point?, home: boolean?,
-    area: number?, label: number?, yard: Drops.Yard?, gate: Point?, wait: Point?, long: number?,
-    traffic: number? }
+    area: number?, label: number?, yard: Drops.Yard?, gate: Point?, gate_m: number?, wait: Point?, long: number?,
+    traffic: number?, no_way_in: boolean? }
 
 local M = {}
 
@@ -253,7 +253,9 @@ function M.load_saved()
     local oks, n = pcall(vise.storage.get, SESSION_KEY)
     M.session = (if oks and type(n) == "number" then n else 0) + 1
     pcall(vise.storage.set, SESSION_KEY, M.session)
-    M.load_noroute()
+    -- points without a route were kept across sessions until 12-18 (nothing is locked across sessions; 20 of the 23
+    -- kept on a runner were points of lists long gone)
+    pcall(vise.storage.remove, "ober_noroute")
 end
 
 function M.mark(p: Point)
@@ -306,26 +308,6 @@ local dead: { [string]: boolean } = {}
 local function key(p: Point): string
     return string.format("%.0f,%.0f", p.x, p.y)
 end
--- Points whose route came back empty in NOROUTE_BLOCK sessions are never drawn again (seen: the same 14 points on
--- service, private and offroad links, empty in every session, filled the destination ring of a town).
-local NOROUTE_KEY, NOROUTE_BLOCK = "ober_noroute", 2
-local noroute: { [string]: number } = {}
-local counted: { [string]: boolean } = {}
-
-function M.load_noroute()
-    local ok, saved = pcall(vise.storage.get, NOROUTE_KEY)
-    if ok and type(saved) == "table" then
-        for k, n in saved :: any do
-            if type(k) == "string" and type(n) == "number" then
-                noroute[k] = n
-                if n >= NOROUTE_BLOCK then
-                    dead[k] = true
-                end
-            end
-        end
-    end
-end
-
 -- A pickup no destination search could start from (its stop plans only empty routes, seen at -4724,4122: drawn four
 -- times in two minutes, no offer): not drawn again this session.
 function M.skip(p: Point)
@@ -333,13 +315,7 @@ function M.skip(p: Point)
 end
 
 local function mark_dead(p: Point)
-    local k = key(p)
-    dead[k] = true
-    if not counted[k] then
-        counted[k] = true
-        noroute[k] = (noroute[k] or 0) + 1
-        pcall(vise.storage.set, NOROUTE_KEY, noroute)
-    end
+    dead[key(p)] = true
 end
 
 -- Drop points (houses and places of the map data, at the kerb of a mainland road) in a ring, not known to have no
@@ -360,8 +336,8 @@ local function drop_candidates(from: Point, lo: number, hi: number, count: numbe
     for _, d in drops do
         table.insert(out, { name = d.name, x = d.x, y = d.y, z = d.z, front = door_of(d),
             door = if d.home and not d.mailbox then d.door else nil, home = d.home, area = d.area, label = d.label,
-            yard = d.yard, gate = d.gate, wait = d.wait, long = d.long,
-            traffic = d.traffic })
+            yard = d.yard, gate = d.gate, gate_m = d.gate_m, wait = d.wait, long = d.long,
+            traffic = d.traffic, no_way_in = d.no_way_in })
     end
     return out, total, hot
 end
@@ -452,7 +428,9 @@ type Probe = { p: Place, id: number?, t: number, state: string, len: number, eta
 -- Length along the route from points at even fractions, and how far its far end stays from the goal.
 -- The "ETA" is the route's length in metres (4247 for a route measured 4.3 km along its points, 1866 for 1.9 km);
 -- the length from points along it only when it reads nothing.
-local function measure(pr: Probe, from: Point)
+-- `beyond`: the metres between the start's stop and its gate. The route knows neither that stretch nor the one from
+-- the goal's gate to its stop (12-17: a pickup offered as 0.2 km lay 850 m of track and 155 m of road away).
+local function measure(pr: Probe, from: Point, beyond: number)
     local id = pr.id :: number
     local ok, eta = call("PATH::SIMULATED_ROUTE_GET_ETA", "i32->f32", id)
     pr.eta = if ok and type(eta) == "number" then eta else -1
@@ -470,6 +448,9 @@ local function measure(pr: Probe, from: Point)
         len += math.sqrt((a.x - b.x) ^ 2 + (a.y - b.y) ^ 2 + (a.z - b.z) ^ 2)
     end
     pr.len = if pr.eta > 0 then pr.eta else len
+    if pr.len > 0 then
+        pr.len += beyond + (pr.p.gate_m or 0)
+    end
     pr.end_gap = -1
     if #pts >= 2 then
         local a, b = pts[1], pts[#pts]
@@ -489,6 +470,9 @@ export type Options = {
     refill: (number) -> { Place },
     -- the longest route that fits, per round (else `hi` for all)
     hi_of: ((number) -> number)?,
+    -- no route outside these is taken, not as the closest one either
+    len_min: number?,
+    len_max: number?,
     -- a route that does not fit but was found wins over the next round (a near pickup over a wider search), unless
     -- the next round's routes are all shorter than it (`hi_of`)
     best_first: boolean,
@@ -501,6 +485,8 @@ export type Options = {
 export type Choice = {
     what: string,
     from: Point,
+    -- from a stop with a gate: the metres between them
+    from_m: number,
     start: Point,
     starts: { Point },
     start_i: number,
@@ -527,8 +513,9 @@ export type Choice = {
 
 local function choice(what: string, from: Point, o: Options): Choice
     -- from a stop on a lane or lot (no route plans from there): its gate
-    local starts = start_nodes((from :: any).gate or from)
-    return { what = what, from = from, start = starts[1], starts = starts, start_i = 1, ring_i = 1, start_ok = false,
+    local gate = (from :: any).gate
+    local starts = start_nodes(gate or from)
+    return { what = what, from = from, from_m = if gate ~= nil then (from :: any).gate_m or 0 else 0, start = starts[1], starts = starts, start_i = 1, ring_i = 1, start_ok = false,
         start_empty = {}, retried = {}, o = o, round = 0, list = {}, next_i = 1, probes = {}, best = nil, best_len = 0,
         seen = {}, result = nil, length = nil, done = false }
 end
@@ -580,12 +567,18 @@ function M.pickup_choice(from: Point, homes: boolean): Choice
         rounds = #PICKUP_ROUNDS, blind_pick = false, best_first = true, refill = refill, hi_of = hi_of })
 end
 
+-- A ride is this long by road, never shorter or longer (user 12-17): the closest route was taken at any length, and
+-- one of 0.4 km was offered (12-16).
+M.RIDE_MIN, M.RIDE_MAX = 500, 7000
+
 -- The destination: a drop point whose route from `from` is lo..hi long, else the one closest to `wish`; none when no
 -- candidate has a route. `wide`: candidates at any distance, freshness aside, and the first round with a route ends it.
 function M.destination_choice(from: Point, wish: number, pickup: Point?, lo: number, hi: number, wide: boolean?): Choice
     local skip: { [string]: boolean } = {}
     local w = wide == true
+    lo, hi = math.max(lo, M.RIDE_MIN), math.min(hi, M.RIDE_MAX)
     return choice("destination", from, { lo = lo, hi = hi, wish = wish, ratio_max = 2.2, end_max = 250,
+        len_min = M.RIDE_MIN, len_max = M.RIDE_MAX,
         rounds = if w then 4 else 3, blind_pick = false, checked_only = true, best_first = w,
         refill = function(_round: number): { Place }
             return destinations(from, wish, pickup, if w then 12 else 8, skip, w)
@@ -600,8 +593,10 @@ local function judge(c: Choice, pr: Probe): boolean
             straight / 1000))
         return false
     end
-    log(string.format("%s candidate %s at %.0f %.0f: route %.1f km (straight %.1f km, ends %.0f m from it)", c.what,
-        p.name, p.x, p.y, pr.len / 1000, straight / 1000, pr.end_gap))
+    local lanes = if pr.len > 0 then c.from_m + (p.gate_m or 0) else 0
+    log(string.format("%s candidate %s at %.0f %.0f: route %.1f km (straight %.1f km, ends %.0f m from it%s)", c.what,
+        p.name, p.x, p.y, pr.len / 1000, straight / 1000, pr.end_gap,
+        if lanes > 0 then string.format(", %.0f m of it off the planner's roads", lanes) else ""))
     -- a route that loads empty goes nowhere (seen for places off the road network: a cell tower, a bank 3 km out)
     if pr.len <= 0 then
         log(string.format("  empty route to %.1f %.1f %.1f from %.1f %.1f %.1f", p.x, p.y, p.z, c.start.x, c.start.y,
@@ -618,6 +613,9 @@ local function judge(c: Choice, pr: Probe): boolean
     end
     if pr.len >= c.o.lo and pr.len <= c.o.hi then
         return true
+    end
+    if pr.len < (c.o.len_min or 0) or pr.len > (c.o.len_max or math.huge) then
+        return false
     end
     if c.best == nil or math.abs(pr.len - c.o.wish) < math.abs(c.best_len - c.o.wish) then
         c.best, c.best_len = p, pr.len
@@ -726,7 +724,7 @@ function M.choose_tick(c: Choice, dt: number)
             pr.t += dt
             local _, loaded = call("PATH::SIMULATED_ROUTE_IS_LOADED", "i32->b", pr.id)
             if loaded == true then
-                measure(pr, c.from)
+                measure(pr, c.from, c.from_m)
                 -- is a route that loads empty only not filled yet? measured again for a moment
                 pr.loaded_at = pr.loaded_at or pr.t
                 if pr.len > 0 or pr.t - (pr.loaded_at :: number) > EMPTY_WAIT then

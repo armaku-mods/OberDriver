@@ -41,6 +41,8 @@ local POSTURES: { Posture } = {
     { does = { 0xB5C3659E, 0x302E67D2, 0x76E04655 }, idle = {} },
 }
 
+M.PHONE = 0xA98783F1 -- stand_cellphone
+
 local requests: { Request } = {}
 local ALL_PARTS = 15
 local KEEP = 180
@@ -151,13 +153,19 @@ function M.at(ped: string, scenario: number, s: Point, heading: number): boolean
     return ok
 end
 
--- Whether someone else stands at a spot: the game's own people use the same points.
-local ROOM = 1.0
+-- Whether someone else stands at a spot: the game's own people use the same points. Anyone on their feet counts, the
+-- game's script people and the player too (until 12-18 only passers-by, asked for within 1 m of the spot's point: that
+-- lies on the ground, a body's place a metre over it).
+local ROOM, LOOK, LEVEL = 1.0, 3, 2
 function M.taken(ped: string, s: Point): boolean
-    for _, o in Peds.walkers(s.x, s.y, s.z, ROOM) do
+    for _, o in Peds.scan(s.x, s.y, s.z + 1, LOOK, Peds.PED_TYPE).handles do
         local p = if o ~= ped then position(o) else nil
-        if p ~= nil and distance(p :: Point, s) <= ROOM + 0.5 then
-            return true
+        if p ~= nil and distance(p :: Point, s) <= ROOM and math.abs((p :: Point).z - s.z - 1) <= LEVEL then
+            local okv, visible = call("ENTITY::IS_ENTITY_VISIBLE", "h->b", o)
+            local okc, seated = call("PED::IS_PED_IN_ANY_VEHICLE", "h,b,b,b->b", o, false, false, false)
+            if not (okv and visible == false) and not (okc and seated == true) then
+                return true
+            end
         end
     end
     return false

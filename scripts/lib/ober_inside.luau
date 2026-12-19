@@ -11,14 +11,16 @@ local U = require("ober_util")
 local Walk = require("ober_walk")
 local Doors = require("ober_doors")
 local Scen = require("ober_scen")
+local Nav = require("ober_nav")
 local call, log, distance = U.call, U.log, U.distance
 
 local M = {}
 
 type Point = { x: number, y: number, z: number }
 -- `leaves`: the doorway's door ids; `mid`: its middle; f: the way in; `room`: the interior behind it, 0 none.
+-- `cands`: the points farther in still to be asked of the path search; `ask`: its request; `why`: what became of the others.
 export type Inside = { mid: Point, fx: number, fy: number, room: number, leaves: { string }, t: number, st: number, step: string,
-    hidden: number, on: boolean, out: number }
+    hidden: number, on: boolean, out: number, cands: { Point }, ask: number?, ask_t: number, why: { string } }
 
 -- Tables, bars, benches, sofas.
 local SEATS = {
@@ -35,19 +37,20 @@ local STANDS = {
 local MIDDLE, REACH, PAST, LEVEL = 5, 8, 1.5, 1.5
 local GO_ON = 1.2
 local DEEPER = { 9, 7, 5, 3.5 }
-local SNAP = 2
+-- The path search takes one request a second from all of us: a point it does not take for this long falls.
+local ASK_LIMIT = 5
 -- On the way to a point or starting there at most this long.
 local LIMIT = 40
 -- Out of view this long with the player this far: gone (one at a place only once the player has left).
 local HIDDEN, NOT_BESIDE, LEFT = 2, 10, 60
-local PHONE = 0xA98783F1 -- stand_cellphone
 
 local function depth(n: Inside, p: Point): number
     return (p.x - n.mid.x) * n.fx + (p.y - n.mid.y) * n.fy
 end
 
+-- Asked a metre up, as ober_doors does: a path's points and the map's places lie on the floor.
 local function room_at(p: Point): number
-    local ok, id = call("INTERIOR::GET_INTERIOR_AT_COORDS", "v3->i32", p.x, p.y, p.z)
+    local ok, id = call("INTERIOR::GET_INTERIOR_AT_COORDS", "v3->i32", p.x, p.y, p.z + 1)
     return if ok and type(id) == "number" then id else 0
 end
 
@@ -82,25 +85,74 @@ local function free_point(n: Inside): (string?, number, Point?)
     return nil, 0, nil
 end
 
-local function deeper(ped: string, n: Inside)
-    n.step, n.st = "deeper", 0
+-- Farther in: the points straight in from the doorway that lie in the room, deepest first, are asked of the game's path search
+-- from where the fare stands (`asks_tick`). _FIND_CLOSEST_NAVMESH_POINT finds a point 2 of 28 times: no fare ever went on by it.
+local function deeper(n: Inside)
+    n.step, n.st, n.ask, n.ask_t, n.cands, n.why = "asks", 0, nil, 0, {}, {}
     for _, d in DEEPER do
         local q = { x = n.mid.x + n.fx * d, y = n.mid.y + n.fy * d, z = n.mid.z }
-        local ok, x, y, z = call("PATH::_FIND_CLOSEST_NAVMESH_POINT", "v3,f32,i32->v3", q.x, q.y, q.z, SNAP, 3)
-        if ok and type(x) == "number" then
-            local p = { x = x, y = y :: number, z = z :: number }
-            if depth(n, p) > PAST and math.abs(p.z - n.mid.z) < LEVEL and room_at(p) == n.room and Walk.start(ped, p, 0.5) then
-                log(string.format("inside: goes on %.0f m in", depth(n, p)))
-                return
-            end
+        local room = room_at(q)
+        if room == n.room then
+            table.insert(n.cands, q)
+        else
+            table.insert(n.why, string.format("%.1f m: room %d", d, room))
         end
     end
-    n.step = "stays"
-    log("inside: no way farther in")
+end
+
+-- The walk goes to the end of the first path that ends in the room, past the doorway; with none, the walk in is the last one.
+local function asks_tick(ped: string, n: Inside, fp: Point, dt: number)
+    local q = n.cands[1]
+    if q == nil then
+        n.step = "deeper"
+        log(string.format("inside: no way farther in (room %d; %s)", n.room, table.concat(n.why, "; ")))
+        return
+    end
+    if n.ask == nil then
+        n.ask_t += dt
+        n.ask = Nav.ask(fp, q)
+        if n.ask == nil and n.ask_t > ASK_LIMIT then
+            table.insert(n.why, string.format("%.1f m: the path search took no request", depth(n, q)))
+            table.remove(n.cands, 1)
+            n.ask_t = 0
+        end
+        return
+    end
+    local state, walk = Nav.read(n.ask :: number)
+    if state == "pending" then
+        return
+    end
+    n.ask, n.ask_t = nil, 0
+    table.remove(n.cands, 1)
+    local why = state
+    if walk ~= nil then
+        local p = walk.points[#walk.points]
+        why = if depth(n, p) <= PAST then string.format("its path ends %.1f m in", depth(n, p))
+            elseif math.abs(p.z - n.mid.z) >= LEVEL then string.format("its path ends %+.1f m higher", p.z - n.mid.z)
+            elseif room_at(p) ~= n.room then string.format("its path ends in room %d", room_at(p))
+            elseif not Walk.start(ped, p, 0.5) then "no walk could be given"
+            else ""
+        if why == "" then
+            n.step, n.st = "deeper", 0
+            log(string.format("inside: goes on %.0f m in (a path of %.0f m, its end %.1f m from the point asked for)", depth(n, p),
+                walk.length, distance(p, q)))
+            return
+        end
+    end
+    table.insert(n.why, string.format("%.1f m: %s", depth(n, q), why))
 end
 
 function M.begin(mid: Point, fx: number, fy: number, room: number, leaves: { string }): Inside
-    return { mid = mid, fx = fx, fy = fy, room = room, leaves = leaves, t = 0, st = 0, step = "in", hidden = 0, on = false, out = 0 }
+    return { mid = mid, fx = fx, fy = fy, room = room, leaves = leaves, t = 0, st = 0, step = "in", hidden = 0, on = false, out = 0,
+        cands = {}, ask = nil, ask_t = 0, why = {} }
+end
+
+-- The fare is taken off our hands before the path search answered.
+function M.drop(n: Inside?)
+    if n ~= nil then
+        Nav.drop(n.ask)
+        n.ask = nil
+    end
 end
 
 local function all_shut(n: Inside): boolean
@@ -131,16 +183,17 @@ function M.tick(ped: string, n: Inside, fp: Point, dt: number, hid: boolean, awa
         return if n.hidden >= HIDDEN then "out of view" else nil
     end
     if n.hidden >= HIDDEN and away >= (if n.on then LEFT else NOT_BESIDE) and n.step ~= "in" then
+        M.drop(n)
         return if n.on then "the player is gone" else "out of view"
     end
     if n.step == "in" then
         if depth(n, fp) > GO_ON or n.t > 3 then
-            Walk.forget(ped)
             local h, kind, p = free_point(n)
             if h == nil then
-                deeper(ped, n)
+                deeper(n)
                 return nil
             end
+            Walk.forget(ped)
             n.step, n.st = "to a place", 0
             call("TASK::TASK_USE_SCENARIO_POINT", "h,h,i32,i32,b,b,u32,b,f32,b,b->", ped, h, 0, -1, true, false, 0, false, -1.0, false,
                 false)
@@ -159,13 +212,21 @@ function M.tick(ped: string, n: Inside, fp: Point, dt: number, hid: boolean, awa
                 n.st))
             n.on = false
             call("TASK::CLEAR_PED_TASKS", "h,b->", ped, false)
-            deeper(ped, n)
+            deeper(n)
         end
+    elseif n.step == "asks" then
+        asks_tick(ped, n, fp, dt)
     elseif n.step == "deeper" then
         if Walk.tick(ped, dt) ~= "walking" then
             n.step = "stays"
-            local ok, h = call("ENTITY::GET_ENTITY_HEADING", "h->f32", ped)
-            Scen.here(ped, PHONE, if ok and type(h) == "number" then h else 0)
+            -- never in the doorway
+            if depth(n, fp) > PAST then
+                local ok, h = call("ENTITY::GET_ENTITY_HEADING", "h->f32", ped)
+                Scen.here(ped, Scen.PHONE, if ok and type(h) == "number" then h else 0)
+                log(string.format("inside: on the phone %.1f m in", depth(n, fp)))
+            else
+                log(string.format("inside: stands %.1f m in", depth(n, fp)))
+            end
         end
     end
     return nil

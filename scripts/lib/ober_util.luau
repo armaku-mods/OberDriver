@@ -105,7 +105,8 @@ end
 
 -- VISE runs scripts once per game frame (since 0.6.0), and the game counts no frames while it is paused: no tick comes in
 -- the pause menu or the map, and `paused` never sees them. The real clock tells afterwards how long we stood still.
-local STOOD_MIN = 0.5
+-- Long frames are no standstill: four of 0.7 to 1.1 s in a row started the route four times (12-18).
+local STOOD_MIN = 1.5
 local real_last: number? = nil
 M.stood = 0
 local function real_tick()

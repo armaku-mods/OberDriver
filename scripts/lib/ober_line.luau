@@ -44,8 +44,9 @@ function M.off(part: Part)
     up[part] = nil
 end
 
-function M.note(text: string)
-    M.set("note", text, SECONDS)
+-- `ended`: what ended a ride or a shift stays a second longer (user 12-18: it has to be seen).
+function M.note(text: string, ended: boolean?)
+    M.set("note", text, if ended then SECONDS + 1 else SECONDS)
 end
 
 -- Where the ride goes, for a few seconds.

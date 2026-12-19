@@ -18,6 +18,9 @@ export type Walk = { points: { Point }, length: number }
 -- The game takes one request a second.
 local GAP = 1.1
 local WAIT = 5
+-- A request nobody read or dropped is given back after this long: the game has 8 slots, and with all of them held it
+-- answers no search for the rest of the session.
+local KEEP = 20
 local last_at = -math.huge
 
 type Query = { id: number, t: number }
@@ -33,6 +36,13 @@ function M.ask(from: Point, to: Point): number?
         return nil
     end
     last_at = U.clock
+    for old, q in queries do
+        if U.clock - q.t > KEEP then
+            queries[old] = nil
+            call("PATH::_NAVMESH_CLEAR_REQUESTED_PATH", "i32->", old)
+            U.log(string.format("path search %d was not read for %d s: given back", old, KEEP))
+        end
+    end
     local ok, id = call("PATH::NAVMESH_REQUEST_PATH", "h,v3,v3,i32->i32", ped, from.x, from.y, from.z, to.x, to.y,
         to.z, 1)
     if not ok or type(id) ~= "number" or id == -1 then

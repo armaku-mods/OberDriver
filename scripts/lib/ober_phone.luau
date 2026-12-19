@@ -9,6 +9,7 @@
 
 local U = require("ober_util")
 local Glyphs = require("ober_glyphs")
+local Cjk = require("ober_cjk")
 
 local call, log = U.call, U.log
 
@@ -21,7 +22,7 @@ local WARM = 3
 export type Colour = { number }
 type Pic = { key: string, hash: number, w: number, h: number }
 local pics: { [string]: Pic } = {}
-type Face = { px: number, ascent: number, descent: number, glyphs: { [number]: { number } } }
+type Face = { px: number, ascent: number, descent: number, glyphs: { [number]: { number } }, kern: { [number]: number } }
 local FACES = (Glyphs.faces :: any) :: { [string]: Face }
 local loaded = false
 
@@ -49,7 +50,8 @@ function M.load()
     load("media/ober_px.png", "ober_px", 8, 8)
     load("media/ober_round.png", "ober_round", 256, 256)
     load("media/ober_glyphs.png", "ober_glyphs", Glyphs.width, Glyphs.height)
-    load("media/ober_logo.png", "ober_logo", 512, 512)
+    load("media/ober_masks.png", "ober_masks", 512, 256)
+    load("media/ober_ui.png", "ober_ui", 1024, 1024)
 end
 
 function M.ready(): boolean
@@ -165,14 +167,89 @@ function M.round_rect(x: number, y: number, w: number, h: number, r: number, c: 
     sprite(d, x + w - r, y + h - r, r, r, c, al, 0.5, 0.5, 1, 1)
 end
 
-function M.image(name: string, x: number, y: number, w: number, h: number, a: number?)
-    local p = pics[name]
+-- Our own drawings (ui_build.py): x, y, width and height in the picture.
+local UI = {
+    streets = { 0, 0, 690, 450 }, route = { 0, 450, 690, 450 }, mark = { 700, 4, 96, 96 }, car = { 804, 4, 96, 96 },
+    play = { 908, 4, 96, 96 }, stop = { 700, 108, 96, 96 }, case = { 804, 108, 96, 96 }, coins = { 908, 108, 96, 96 },
+    cup = { 700, 212, 96, 96 }, pin = { 804, 212, 96, 96 }, halo = { 908, 212, 96, 96 },
+    word = { 700, 330, 320, 130 },
+} :: { [string]: { number } }
+
+function M.drawing(name: string, x: number, y: number, w: number, h: number, c: Colour, a: number?)
+    local p, b = pics.ober_ui, UI[name]
     if p ~= nil then
-        sprite(p :: Pic, x, y, w, h, { 255, 255, 255 }, a or 1, 0, 0, 1, 1)
+        sprite(p, x, y, w, h, c, a or 1, b[1] / p.w, b[2] / p.h, (b[1] + b[3]) / p.w, (b[2] + b[4]) / p.h)
     end
 end
 
--- The character codes of a UTF-8 text (one and two byte forms; others are left out). VISE's Luau has no utf8.
+-- Parts of the mask picture (make_masks.py), half a pixel in: the ramp runs from clear to solid.
+local MASKS = {
+    ramp = { 0.5 / 512, 0.5 / 256, 255.5 / 512, 255.5 / 256 },
+    corner = { 320.5 / 512, 0.5 / 256, 447.5 / 512, 127.5 / 256 },
+}
+
+-- A fade into `c`, solid at its left side.
+function M.fade_left(x: number, y: number, w: number, h: number, c: Colour, a: number?)
+    local p = pics.ober_masks
+    if p ~= nil then
+        local m = MASKS.ramp
+        sprite(p, x, y, w, h, c, a or 1, m[3], m[2], m[1], m[4])
+    end
+end
+
+-- Round corners for a picture's right side: what lies outside them painted over with `c`, the colour behind.
+function M.round_right(x: number, y: number, w: number, h: number, r: number, c: Colour, a: number?)
+    local p = pics.ober_masks
+    if p == nil then
+        return
+    end
+    local m = MASKS.corner
+    sprite(p, x + w - r, y, r, r, c, a or 1, m[3], m[2], m[1], m[4])
+    sprite(p, x + w - r, y + h - r, r, r, c, a or 1, m[3], m[4], m[1], m[2])
+end
+
+-- ---- the game's own UI pictures, by key (needs a VISE whose texture_set takes single pictures) ----
+
+local KEEP = 2.0 -- seconds a picture is held after it was last drawn
+local held: { [string]: number } = {}
+
+-- Asks for a picture of the game; true once it can be drawn.
+function M.game_ready(key: string): boolean
+    local g = (vise :: any).gameui
+    if g == nil or g.texture_set == nil then
+        return false
+    end
+    local ok, there = pcall(g.texture_set, key)
+    if ok and there ~= nil then
+        held[key] = U.clock
+    end
+    return ok and there == true
+end
+
+-- The part u1, v1 to u2, v2 of a picture of the game (0 to 1; all of it when left out); false while there is none.
+function M.game_image(key: string, x: number, y: number, w: number, h: number, c: Colour, a: number?, u1: number?,
+    v1: number?, u2: number?, v2: number?): boolean
+    if not M.game_ready(key) then
+        return false
+    end
+    -- a picture's key is its group's handle too (a group of one)
+    N("GRAPHICS::_DRAW_SPRITE_WITH_UV", "u64,u64,f32,f32,f32,f32,f32,i32,i32,i32,i32,f32,f32,f32,f32->", key, key,
+        (x + w / 2) / M.W, (y + h / 2) / M.H, w / M.W, h / M.H, 0, c[1], c[2], c[3],
+        math.floor((a or 1) * 255 + 0.5), u1 or 0, v1 or 0, u2 or 1, v2 or 1)
+    return true
+end
+
+-- Pictures not drawn for a while go back to the game; all of them when `all`.
+function M.game_release(all: boolean?)
+    for key, at in held do
+        if all or U.clock - at > KEEP then
+            held[key] = nil
+            pcall((vise :: any).gameui.texture_set_release, key)
+        end
+    end
+end
+
+-- The character codes of a UTF-8 text (forms of one to three bytes; others are left out). VISE's Luau has no utf8.
 local function codes(s: string): { number }
     local out = {}
     local i, n = 1, #s
@@ -184,25 +261,55 @@ local function codes(s: string): { number }
         elseif b >= 0xC2 and b <= 0xDF and i < n then
             table.insert(out, (b - 0xC0) * 64 + (string.byte(s, i + 1) - 0x80))
             i += 2
+        elseif b >= 0xE0 and b <= 0xEF and i + 1 < n then
+            table.insert(out, (b - 0xE0) * 4096 + (string.byte(s, i + 1) - 0x80) * 64 + (string.byte(s, i + 2) - 0x80))
+            i += 3
         else
-            i += if b >= 0xF0 then 4 elseif b >= 0xE0 then 3 else 1
+            i += if b >= 0xF0 then 4 else 1
         end
     end
     return out
 end
 
--- The width of a text in a face ("regular", "semibold", "bold", "black") at `size` pixels.
+-- Chinese, Japanese and Korean characters (Noto Sans), only the ones the screen's words hold in that language: the
+-- language's faces, nil for the languages Inter covers.
+local cjk: any = nil
+function M.language(lang: string?)
+    cjk = if lang ~= nil then (Cjk.languages :: any)[lang] else nil
+    if cjk ~= nil and pics.ober_cjk == nil then
+        load("media/ober_cjk.png", "ober_cjk", Cjk.width, Cjk.height)
+        if pics.ober_cjk == nil then
+            cjk = nil
+        end
+    end
+end
+
+local HEAVY = { semibold = true, bold = true } :: { [string]: boolean }
+local function cjk_glyph(face: string, code: number): { number }?
+    if cjk == nil then
+        return nil
+    end
+    return (if HEAVY[face] then cjk.bold else cjk.regular)[code]
+end
+
+-- The width of a text in a face ("regular", "medium", "semibold", "bold"; "huge" has figures only) at `size` pixels.
 function M.width(s: string, face: string, size: number): number
     local f = FACES[face]
-    local scale = size / f.px
-    local w = 0
+    local w, last = 0, 0
     for _, code in codes(s) do
         local g = f.glyphs[code]
         if g ~= nil then
-            w += g[7] * scale
+            w += g[7] + (f.kern[last * 65536 + code] or 0)
+            last = code
+        else
+            local other = cjk_glyph(face, code)
+            if other ~= nil then
+                w += other[7] * f.px / Cjk.px
+                last = 0
+            end
         end
     end
-    return w
+    return w * size / f.px
 end
 
 -- Text with its top-left at x, y (`align` "right" or "center": x is that edge or the middle); its width.
@@ -214,17 +321,46 @@ function M.text(x: number, y: number, s: string, face: string, size: number, c: 
     local w = M.width(s, face, size)
     local pen = if align == "right" then x - w elseif align == "center" then x - w / 2 else x
     local aw, ah = Glyphs.width, Glyphs.height
+    local last = 0
     for _, code in codes(s) do
         local g = f.glyphs[code]
         if g ~= nil then
+            pen += (f.kern[last * 65536 + code] or 0) * scale
+            last = code
             if g[3] > 0 then
                 sprite(p, pen + g[5] * scale, y + g[6] * scale, g[3] * scale, g[4] * scale, c, a or 1, g[1] / aw,
                     g[2] / ah, (g[1] + g[3]) / aw, (g[2] + g[4]) / ah)
             end
             pen += g[7] * scale
+        else
+            local other = cjk_glyph(face, code)
+            if other ~= nil then
+                -- its offsets count from the base line
+                local k = size / Cjk.px
+                sprite(pics.ober_cjk, pen + other[5] * k, y + f.ascent * scale + other[6] * k, other[3] * k, other[4] * k, c,
+                    a or 1, other[1] / Cjk.width, other[2] / Cjk.height, (other[1] + other[3]) / Cjk.width,
+                    (other[2] + other[4]) / Cjk.height)
+                pen += other[7] * k
+                last = 0
+            end
         end
     end
     return w
+end
+
+local CAP = 0.727 -- the height of Inter's capitals, in parts of the size
+
+-- Text whose capitals have their middle at `cy`.
+function M.line(x: number, cy: number, s: string, face: string, size: number, c: Colour, a: number?,
+    align: string?): number
+    local f = FACES[face]
+    return M.text(x, cy + size * CAP / 2 - f.ascent * size / f.px, s, face, size, c, a, align)
+end
+
+-- The size, `size` at most, at which a text is no wider than `room`.
+function M.fit(s: string, face: string, size: number, room: number): number
+    local w = M.width(s, face, size)
+    return if w > room then size * room / w else size
 end
 
 return M
