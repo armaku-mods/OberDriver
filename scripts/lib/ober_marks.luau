@@ -1,8 +1,6 @@
 --!strict
--- What the map shows of the ride, as a mission shows its own: one blip on the current target and a route in the
--- mission colour in an own GPS slot (VISE::_START_GPS_ROUTE), never the player's waypoint. The fare's blip is a
--- coordinate blip moved along with the fare: a blip on the ped outlived a fare that vanished. While the player is
--- out of the car the cab is the target, after that the ride's target again.
+-- What the map shows of the ride, as a mission does. The fare's blip is a coordinate blip moved along:
+-- a blip on the ped outlives a fare that vanishes.
 
 local U = require("ober_util")
 local GameUI = require("game_ui")
@@ -15,15 +13,13 @@ type Point = { x: number, y: number, z: number }
 M.STYLE_FARE = 0x1857A152 -- BLIP_STYLE_OBJECTIVE
 M.STYLE_PLACE = 0x1857A152
 M.STYLE_CAB = 0x1857A152
--- Blip names (global text block): "Pick-Up Location", "Customer", "Destination", "Vehicle".
 M.NAME_PICKUP = 0x681A418A
 M.NAME_FARE = 0x5BBBAF27
 M.NAME_DEST = 0xDCA49336
 M.NAME_CAB = 0x013C62B2
 
--- The game's turn indicators above the minimap follow a route in slot 0 only (probe 12-13: slot 0 with any flag word
--- showed them, slots 1-3 never). Missions route in slot 0 too: on a mission our route is dropped without a stop (it
--- may be theirs by then) and stopped once the mission is over.
+-- Turn indicators follow a route in slot 0 only; missions route there too, so on a mission ours is forgotten,
+-- not stopped.
 local SLOT = 0
 local COLOR_OBJECTIVE = 0x0490DEB3
 local ROUTE_FLAGS = 0
@@ -31,8 +27,6 @@ local NO_ENTITY = string.rep("\0", 16)
 local REROUTE_M = 15
 local REROUTE_EVERY = 3
 
--- The next objective beside the current one (a ride's destination until the fare sits): the objective blip in a
--- second purple (an own style of VISE's map styles: parent's shape, own colours).
 local SECOND_STYLE_NAME = "ober_next"
 local SECOND_COLOR = 0x8E5CF7
 
@@ -47,10 +41,8 @@ local routed: Point? = nil
 local left_over = false
 local since_route = 0
 local route_ok = true
--- The player's blue waypoint takes the route display from slot 0, and removing it left our route gone (session 52):
--- while the waypoint is set ours is only remembered (the slot is neither started nor stopped), and started once it
--- is removed. No tick comes while the map is open (VISE 0.6.0): a waypoint set and removed in one visit is never
--- seen, so after every stand-still of the game the route is started again as well.
+-- The player's waypoint takes slot 0 and removing it drops our route: while it is set ours is only remembered.
+-- No tick comes while the map is open, so after every stand-still the route is started again.
 local WAYPOINT_CHECK_EVERY = 1
 local since_check = 0
 local waypoint = false
@@ -87,7 +79,6 @@ local function name(id: number, label: number?)
     end
 end
 
--- A second point on the map in the second purple, no route, named by a label; nil removes it.
 function M.second(p: Point?, label: number?)
     if p == nil then
         remove_second()
@@ -214,7 +205,6 @@ local function current(): Target?
     return ride
 end
 
--- The ride's target: a point, or an entity (the fare) the blip and route follow.
 function M.target(style: number, p: Point, entity: string?, label: number?)
     ride = { style = style, p = p, entity = entity, label = label }
     if cab == nil then
@@ -222,7 +212,6 @@ function M.target(style: number, p: Point, entity: string?, label: number?)
     end
 end
 
--- A point marked on the map without a route to it (an offered ride's destination).
 function M.spot(style: number, p: Point, label: number?)
     ride = { style = style, p = p, no_route = true, label = label }
     if cab == nil then
@@ -230,7 +219,6 @@ function M.spot(style: number, p: Point, label: number?)
     end
 end
 
--- Player out of the car: the cab is the target until `cab_back` (nil) is called.
 function M.away(the_cab: string?)
     if the_cab == cab then
         return
@@ -245,7 +233,6 @@ function M.away(the_cab: string?)
     end
 end
 
--- The route off, the point on the map stays with its target: the cab has stopped for the fare.
 function M.end_route()
     if ride ~= nil then
         (ride :: Target).no_route = true
@@ -255,7 +242,6 @@ function M.end_route()
     end
 end
 
--- The current target off (the second point stays).
 function M.clear()
     ride = nil
     if cab == nil then
@@ -272,7 +258,12 @@ function M.clear_all()
     stop_route()
 end
 
--- Moves the blip along with a moving target, and the route once it lies far behind.
+-- A save was loaded: the old world's blips and route went with it, and their numbers may be the new world's.
+function M.forget()
+    second, blip, blip_label, routed = nil, nil, nil, nil
+    ride, cab = nil, nil
+end
+
 function M.tick(dt: number)
     watch_waypoint(dt)
     local t = current()
@@ -309,7 +300,6 @@ function M.mission_started()
     M.clear_all()
 end
 
--- The mission is over: a route of ours it never replaced goes now.
 function M.mission_over()
     if left_over then
         left_over = false

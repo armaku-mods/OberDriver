@@ -1,6 +1,6 @@
 --!strict
--- Ober's words from the game's own text labels, in the language the game shows (VISE::_GET_TEXT_LABEL reads them;
--- ~1~ is filled here). Without that native the English words stand in.
+-- Ober's words from the game's own text labels, in the game's language; English stands in without
+-- VISE::_GET_TEXT_LABEL.
 
 local U = require("ober_util")
 local Drops = require("ober_drops")
@@ -8,7 +8,6 @@ local call, log = U.call, U.log
 
 local M = {}
 
--- The app's name: the shift title, the focused-app pill, the app screen's head.
 M.TITLE = "Ober Driver"
 
 export type Label = { hash: number, en: string }
@@ -19,6 +18,7 @@ M.STOP_VEHICLE = { hash = 0x8429311E, en = "Stop the vehicle" } :: Label
 M.GET_BACK_IN = { hash = 0x944AD1B2, en = "Get back in the ~o~vehicle~s~" } :: Label
 M.DRIVER_SEAT = { hash = 0x2137B4D3, en = "Get in the driver seat" } :: Label
 M.UNAVAILABLE_NOW = { hash = 0x2D036D5F, en = "Currently unavailable" } :: Label
+M.UNAVAILABLE = { hash = 0x33532569, en = "Unavailable" } :: Label
 M.TRIP_COMPLETE = { hash = 0xA9A28838, en = "Trip complete" } :: Label
 M.TRIP_CANCELED = { hash = 0xAADCC404, en = "Trip canceled" } :: Label
 M.AVAILABLE = { hash = 0x288B5BB3, en = "Available" } :: Label
@@ -42,14 +42,12 @@ M.PICKUP_WORD = { hash = 0xD6E57F1D, en = "Pick-Up" } :: Label
 M.SEARCH = { hash = 0x4C6800C2, en = "SEARCH" } :: Label
 M.CUSTOMER = { hash = 0x5BBBAF27, en = "Customer" } :: Label
 
--- Names that do not say what the place is, with the game's word for it ("247": "Convenience Store").
 local KINDS = { [0x61D03EFE] = 0x48B01986 } :: { [number]: number }
 
 local SIZE = 256
 local out = buffer.create(SIZE)
 local native_ok = true
 
--- The game's words of a label hash, or nil when the label is not loaded (or VISE lacks the native).
 function M.words_of(hash: number): string?
     if not native_ok then
         return nil
@@ -70,20 +68,17 @@ function M.get(l: Label): string
     return M.words_of(l.hash) or l.en
 end
 
--- The word on the button that starts a shift. Where the game's "Start" is not that very word, it is said of an engine
--- in some languages (Russian, Portuguese, Korean); its "Begin" is right in all of them.
+-- The game's "Start" means an engine start in some languages; its "Begin" is right in all.
 function M.start(): string
     local words = M.get(M.START)
     return if words == "Start" then words else M.get(M.BEGIN)
 end
 
--- Which of the Noto Sans faces the game's language needs, told by its word for "Begin"; nil where Inter has it all.
 local CJK = { ["开始"] = "sc", ["開始"] = "tc", ["始める"] = "ja", ["시작"] = "ko" } :: { [string]: string }
 function M.cjk(): string?
     return CJK[M.get(M.BEGIN)]
 end
 
--- A label with ~1~ filled by `arg`.
 function M.fill(l: Label, arg: string): string
     local template = M.get(l)
     local at = string.find(template, "~1~", 1, true)
@@ -93,13 +88,11 @@ function M.fill(l: Label, arg: string): string
     return string.sub(template, 1, at - 1) .. arg .. string.sub(template, at + 3)
 end
 
--- The game's income line for the payment app ("+ ~1$~" and its icon), with the fare and the tip in ~1$~.
 M.INCOME = { hash = 0x82494029, en = "+ ~1$~ ~BLIP_STYLE_CASH_TYPE_PAY_APP~" } :: Label
--- The same with the pocket cash icon.
 M.INCOME_CASH = { hash = 0x8E8D721E, en = "+ ~1$~ ~BLIP_STYLE_CASH_TYPE_POCKET~" } :: Label
 
--- How the game writes money in the player's language, read off a payment mail in `global` ("You Received $5,000
--- USD", German "5.000 $" with a no-break space): sign before or after, the thousands separator.
+-- How the game writes money in the player's language, read off a payment mail: sign before or after,
+-- the thousands separator.
 local MONEY_SAMPLE = 0x0B99BFBE
 type MoneyStyle = { before: string, after: string, sep: string }
 local money_style: MoneyStyle? = nil
@@ -124,7 +117,6 @@ local function style(): MoneyStyle
     return s
 end
 
--- 1234 -> "$1,234" or "1.234 $"
 function M.money(n: number): string
     local s = style()
     local digits = tostring(math.floor(math.abs(n) + 0.5))
@@ -148,7 +140,6 @@ function M.income(fare: number, tip: number, cash: boolean?): string
     return string.sub(template, 1, at - 1) .. amount .. string.sub(template, at + 4)
 end
 
--- "31 km" in the game's unit; whole numbers, so no decimal separator to translate.
 function M.distance(meters: number): string
     local ok, metric = call("MISC::SHOULD_USE_METRIC_MEASUREMENTS", "->b")
     local miles = ok and metric == false
@@ -166,7 +157,6 @@ function M.capitals(words: string): string
     end))
 end
 
--- A word the game has in capitals only, as the start of a line ("SUCHE": "Suche").
 local function capitalized(words: string): string
     local first = string.match(words, "^[%z\1-\127\194-\244][\128-\191]*") or ""
     return first .. (string.gsub(string.lower(string.sub(words, #first + 1)), "\xC3([\x80-\x9E])", function(c: string): string
@@ -174,32 +164,27 @@ local function capitalized(words: string): string
     end))
 end
 
--- No ride found yet. The game has no such words (its ride app looks for drivers), but both halves of them.
+-- The game has no such words (its ride app looks for drivers), but both halves of them.
 function M.searching(): string
     return string.format("%s: %s \u{2026}", capitalized(M.get(M.SEARCH)), M.get(M.CUSTOMER))
 end
 
--- The area label of a drop point (0 for none).
 function M.area_label(p: Where): number
     local area = p.area or Drops.area_at(p)
     return if area ~= 0 then Drops.area_label(area) else 0
 end
 
--- A name with what the place is, where it does not say so itself.
 local function with_kind(name: string, label: number?): string
     local kind = KINDS[label or 0]
     local words = if kind ~= nil then M.words_of(kind) else nil
     return if words ~= nil then string.format("%s (%s)", name, words) else name
 end
 
--- A place by its name label, nil without one.
 local function place_name(p: Where): string?
     local name = if (p.label or 0) ~= 0 then M.words_of(p.label :: number) else nil
     return if name ~= nil then with_kind(name, p.label) else nil
 end
 
--- A place by its name label, a house (or a place without one) by its area, even the player's own; nil when neither
--- has words.
 local function name_of(p: Where): string?
     local name = place_name(p)
     if name ~= nil then
@@ -209,7 +194,6 @@ local function name_of(p: Where): string?
     return if area ~= 0 then M.words_of(Drops.area_label(area)) else nil
 end
 
--- "3.4 km" in the game's unit, one decimal.
 local function length(meters: number): string
     local ok, metric = call("MISC::SHOULD_USE_METRIC_MEASUREMENTS", "->b")
     if ok and metric == false then
@@ -218,9 +202,6 @@ local function length(meters: number): string
     return string.format("%.1f km", meters / 1000)
 end
 
--- A ride offer on one line, the way it runs: "<pickup> 0.6 km → <destination> 3.4 km", the pickup in the mission
--- pink and the destination in purple, as their marks on the map (the game's own colour tokens). A point without words
--- (a label not loaded) goes by the game's word for it ("Pick-Up", "Destination").
 function M.offer(pickup: Where, pickup_m: number?, dest: Where, ride_m: number): string
     local from = "~o~" .. (name_of(pickup) or M.get(M.PICKUP_WORD)) .. "~s~"
     if pickup_m ~= nil then
@@ -229,7 +210,6 @@ function M.offer(pickup: Where, pickup_m: number?, dest: Where, ride_m: number):
     return from .. " → ~COLOR_PURPLE~" .. (name_of(dest) or M.get(M.DESTINATION_WORD)) .. "~s~ " .. length(ride_m)
 end
 
--- `words` without the area they end on ("Marbles - Key Lento": "Marbles" and what joins the two), nil when they do not.
 local function without(words: string, area: string): (string?, string)
     local n = #words - #area
     if n < 1 or string.sub(words, -#area) ~= area then
@@ -248,8 +228,6 @@ local function without(words: string, area: string): (string?, string)
     return cut, string.sub(head, #cut + 1)
 end
 
--- How the game's language joins a place and its area, read off one of its names ("Marbles - Key Lento", German
--- "Marbles, Key Lento").
 local JOINT_SAMPLE, JOINT_AREA = 0xBC291D78, 0x1648C4D5
 local joint: string? = nil
 local function joined(name: string, area: string): string
@@ -264,8 +242,6 @@ local function joined(name: string, area: string): string
     return name .. (joint :: string) .. area
 end
 
--- The line of a ride: the longest name the game has for the place, and its area only while the player is not in it
--- (user 12-16). A house goes by its area as in `go_to`.
 function M.ride_to(p: Where, here: Point?): string
     local short = if (p.label or 0) ~= 0 then M.words_of(p.label :: number) else nil
     if short == nil then
@@ -284,7 +260,7 @@ function M.ride_to(p: Where, here: Point?): string
     end
     name = with_kind(name, p.label)
     local there = here ~= nil and Drops.area_at(here :: Point) == area
-    -- "Abismo-Key-Nationalpark" says where it is
+    -- "Abismo-Key-Nationalpark" says where it is.
     local told = region ~= nil and string.find(string.gsub(name, "-", " "), region :: string, 1, true) ~= nil
     if region ~= nil and not there and not told then
         name = joined(name, region :: string)
@@ -292,8 +268,6 @@ function M.ride_to(p: Where, here: Point?): string
     return M.fill(M.GO_TO, name)
 end
 
--- Where to drive: a place by its name label; a house (or a place without one) by its area when that is not the one
--- the player is in, else "the location" (the area tells whether it is near without a look at the map).
 function M.go_to(p: Where, here: Point?): string
     local name = place_name(p)
     if name ~= nil then

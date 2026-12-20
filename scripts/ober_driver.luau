@@ -1,8 +1,5 @@
 --!strict
--- Ober Driver: drive fares in any road vehicle. The Ober phone app sets the driver ready or signed out. Ready: once
--- the phone closes, at the wheel of a car, the shift starts (the title at once, the first fare a few seconds later)
--- and goes on fare after fare until the driver signs out, leaves the cab for good, a mission starts, the other
--- protagonist takes over or a save is loaded.
+-- Ober Driver: drive fares in any road vehicle; the phone app signs the driver in and out.
 
 local H = require("vise_helpers")
 local GameUI = require("game_ui")
@@ -24,12 +21,9 @@ local Seat = require("ober_seat")
 
 local call, log = U.call, U.log
 
--- "Get back in the vehicle" shows this long after getting out, and again before the limit (Ride.patience): the last
--- seconds, or from this share of the distance on.
 local BACK_SECONDS, BACK_SHARE = 20, 0.7
 
 local ready = false
--- nil while ready waits for the phone to close
 local start_at: number? = nil
 local had_shift = false
 local was_out = false
@@ -45,7 +39,6 @@ local function on_mission(): boolean
     return ok and on == true
 end
 
--- Why no shift can start here (words for the player), or nil. A running shift is not asked again.
 local function refusal(): string?
     local ped = H.player_ped()
     local veh = if ped ~= nil then H.current_vehicle(ped) else nil
@@ -66,20 +59,27 @@ local function refusal(): string?
     return Text.get(Text.UNAVAILABLE_NOW)
 end
 
--- The app is locked at the wheel too unless a shift could start; while ready it only needs the wheel (to stop).
-local function app_locked(): boolean
-    if ready or Ride.busy() then
-        return not Ride.at_wheel()
-    end
-    return refusal() ~= nil
-end
+local SAID_MS = 4000
+local said: number? = nil
+local said_until = 0
 
--- The app's screen shows the new status, so nothing is said here.
+-- The app's screen shows the new status; only a start that cannot be gets its reason.
 local function toggle_ready()
     if not ready then
         local why = refusal()
         if why ~= nil then
-            Line.note(why)
+            -- A subtitle: on the objective line these words bring up the minimap and make the player's vehicles blink.
+            local words = if why == Text.get(Text.UNAVAILABLE_NOW) then why
+                else string.format("%s: %s", Text.get(Text.UNAVAILABLE), why)
+            -- One at a time: repeated presses stack them.
+            if said ~= nil and U.clock < said_until then
+                pcall((vise :: any).subtitle.clear, said)
+            end
+            local ok, shown, err = pcall((vise :: any).subtitle.show, words, SAID_MS)
+            said, said_until = if ok and type(shown) == "number" then shown else nil, U.clock + SAID_MS / 1000
+            if said == nil then
+                log("subtitle not shown: " .. tostring(if ok then err else shown))
+            end
             return
         end
     end
@@ -98,7 +98,6 @@ local function phone_closed()
     end
 end
 
--- Signed out: shift, fare and ready state; `text` is said only when something was running.
 local function go_offline(why: string, text: string?, failed: boolean?)
     if not (ready or Ride.busy()) then
         return
@@ -113,8 +112,6 @@ local function go_offline(why: string, text: string?, failed: boolean?)
     end
 end
 
--- Out of the cab: the line asks the driver back; away too long or too far, the ride is lost, and without one the shift.
--- A shift's own car counts, else any.
 local function seat_tick(dt: number)
     local cab = Ride.cab()
     local before = Seat.out
@@ -160,6 +157,31 @@ local function seat_tick(dt: number)
     end
 end
 
+-- A save load moves the player a tick before the game ends its scripts and is reported only after:
+-- a player suddenly elsewhere is waited on.
+local JUMP_ANY, JUMP_CAB, JUMP_WAIT = 200, 20, 5
+local last_at: { x: number, y: number, z: number }? = nil
+local sat = false
+local jump_until: number? = nil
+
+local function jumped(): number?
+    local ped = H.player_ped()
+    local at = if ped ~= nil then U.position(ped) else nil
+    local before = last_at
+    last_at = at
+    if at == nil or before == nil then
+        return nil
+    end
+    local moved = U.distance(at, before)
+    if moved > JUMP_ANY then
+        return moved
+    end
+    local cab = if sat then Ride.cab() else nil
+    local car = if cab ~= nil then U.position(cab) else nil
+    local far = if car ~= nil then U.distance(at, car) else 0
+    return if far > JUMP_CAB then far else nil
+end
+
 local function ready_tick()
     local on_shift = Ride.on_shift()
     if had_shift and not on_shift and ready then
@@ -176,7 +198,6 @@ local function ready_tick()
     Ride.start_shift()
 end
 
--- A mission taking over or a switch to the other protagonist ends the shift at once.
 local player_model: string? = nil
 local mission_was = false
 local function guard_tick()
@@ -208,13 +229,11 @@ App.init({
     ready = function(): boolean
         return ready
     end,
-    locked = app_locked,
     refusal = refusal,
     toggle = toggle_ready,
     closed = phone_closed,
 })
 
--- How long a game day lasts in real time (for keeping places fresh by game hours): the game's clock in the log.
 local CLOCK_EVERY = 120
 local clock_log_at = 0
 local function clock_tick()
@@ -231,8 +250,6 @@ local function clock_tick()
         if okp then tostring(ms) else "?"))
 end
 
--- Ober must never be what makes the game stutter (user 12-18): a tick of ours that takes long says so, with what the
--- ride was doing.
 local SLOW_MS, SLOW_EVERY, MEAN_EVERY = 4, 10, 60
 local slow_at, slow_n, slow_worst = 0, 0, 0
 local mean_at, mean_sum, mean_n, mean_worst = MEAN_EVERY, 0, 0, 0
@@ -265,9 +282,7 @@ vise.on_tick(function(dt)
         return
     end
     local began = vise.time.clock()
-    -- Paused (pause menu, map): the world stands, so do our clock and the ride's, fare's and doors' logic (in the map
-    -- a seat check read "not sitting" every 2 s and sent the seated fare round to another seat, session 53); an
-    -- offer holds itself.
+    -- Paused: the world stands, so does our logic (a seat check would read "not sitting"); an offer holds itself.
     local held = U.paused()
     if not held then
         U.clock += dt
@@ -280,13 +295,35 @@ vise.on_tick(function(dt)
     clock_tick()
     U.game_clock_tick()
     if Stats.tick() then
-        -- after a save load the shift is always off
+        -- The old world's blips and prompts went with the load; no waiting line is said into the new one. The load
+        -- can show in the very tick the player is moved: that move is the load's, nothing waits on it.
+        jump_until = nil
+        last_at = nil
+        Marks.forget()
+        Prompt.forget()
+        Voice.clear()
         go_offline("a save was loaded", nil)
         Pick.forget_marks()
+    end
+    local far = jumped()
+    -- signed out, a fare of the last ride may still be on foot and a door of theirs still unlocked
+    local ours = ready or Ride.busy() or Fare.on_foot() > 0 or Doors.watching()
+    if far ~= nil and jump_until == nil and ours then
+        jump_until = U.clock + JUMP_WAIT
+        log(string.format("the player is %.0f m away all at once: waiting up to %d s for a save load", far, JUMP_WAIT))
+    end
+    if jump_until ~= nil then
+        if U.clock < jump_until and ours then
+            App.tick()
+            return
+        end
+        jump_until = nil
+        log("no save was loaded: on as usual")
     end
     guard_tick()
     App.tick()
     seat_tick(if held then 0 else dt)
+    sat = Seat.inside and Ride.cab() ~= nil
     ready_tick()
     Ride.shift_tick(if held then 0 else dt)
     if held then

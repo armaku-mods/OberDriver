@@ -1,7 +1,5 @@
 --!strict
--- The game's door objects: a survey for the log around a pickup's or drop-off's door (near first, then wider,
--- spread over ticks), and the door a fare goes in by (found, unlocked, opened and shut again). Headings are in
--- radians (GET_ENTITY_HEADING here).
+-- The game's door objects: a survey for the log, and the door a fare goes in by. Headings are in radians.
 local H = require("vise_helpers")
 local U = require("ober_util")
 
@@ -15,17 +13,16 @@ type Watch = { id: string, t: number, unlocked: boolean, at: Point, seen: boolea
 
 local M = {}
 
--- A list of objects near a point holds at most 256 (a 20 m survey around a house came back with exactly 256 and no
--- door, the door 0 m from the point): near first, wider only when the near one finds none.
+-- An object list holds at most 256: near first, wider only when the near one finds none.
 local RADII = { 6, 20 }
 local FULL = 256
 local PER_TICK = 20
 local SHOWN = 8
-local OBJECTS = 3 -- the entity type _GET_ENTITIES_NEAR_POINT lists objects by
+local OBJECTS = 3
 local SIDE = 1.2
 local WATCH_AFTER = 4
--- A door we unlocked is shut while the player is not in the doorway, and locked again only with them this far off:
--- they may have followed the fare in (user, 12-16).
+-- A door we unlocked is shut only with the player out of the doorway, and locked again only with them this far off:
+-- they may have followed the fare in.
 local DOORWAY, LOCK_AWAY = 4, 40
 local NONE = "0x" .. string.rep("0", 16)
 
@@ -51,7 +48,6 @@ local function itemset(key: string): string?
     return nil
 end
 
--- Fills the set with the objects within r of a point; how many it holds.
 local function fill(set: string, at: Point, r: number): number
     call("ITEMSETS::_CLEAR_ITEMSET", "u64->", set)
     call("ENTITY::_GET_ENTITIES_NEAR_POINT", "v3,f32,u64,i32->i32", at.x, at.y, at.z, r, set, OBJECTS)
@@ -83,8 +79,7 @@ function M.ratio(id: string): number?
     return if ok and type(r) == "number" then r else nil
 end
 
--- A door's state in words, for the log. "locked" reads false while the game has the door released (its shops release
--- theirs only with the player near: locked again behind a cab that drove off, 12-16).
+-- "locked" reads false while the game has the door released.
 function M.facts(id: string, at: Point): string
     local out = { id }
     for _, f in { { "locked", "OBJECT::_IS_LOCKED_DOOR" }, { "released", "OBJECT::_GET_ARE_DOOR_UNLOCK_OVERRIDE_SET" },
@@ -103,8 +98,7 @@ function M.facts(id: string, at: Point): string
     return table.concat(out, ", ")
 end
 
--- _GET_DOOR_FROM_ENTITY faults on an object that is not a door, so only a door prop is asked; it also registers
--- the door with the game's door list.
+-- _GET_DOOR_FROM_ENTITY faults on an object that is not a door.
 local function door_of(ent: string, at: Point): Door?
     local oko, obj = call("ENTITY::IS_ENTITY_AN_OBJECT", "h->b", ent)
     if not (oko and obj) then
@@ -157,8 +151,6 @@ function M.survey(what: string, at: Point)
     end
 end
 
--- The door objects within r of `at`, nearest first, asked at once (a few objects that near), and how many objects
--- were there.
 function M.near(at: Point, r: number): ({ Door }, number)
     local set = itemset("near")
     if set == nil then
@@ -179,7 +171,6 @@ function M.near(at: Point, r: number): ({ Door }, number)
     return doors, n
 end
 
--- Every object within r of `at` (at most FULL), as entity handles.
 function M.objects(at: Point, r: number): { string }
     local set = itemset("objects")
     local out: { string } = {}
@@ -201,7 +192,6 @@ function M.heading(ent: string): number?
     return if ok and type(h) == "number" then h else nil
 end
 
--- A model's box (min x, y, z, max x, y, z; GET_MODEL_DIMENSIONS u64,buf,buf->, 16-byte vectors), asked once a model.
 local sizes: { [string]: { number } } = {}
 function M.dimensions(model: string): { number }?
     local known = sizes[model]
@@ -219,7 +209,6 @@ function M.dimensions(model: string): { number }?
     return s
 end
 
--- A point given in the entity's own axes, in the world (the game turns it: no heading reckoning of ours).
 function M.offset(ent: string, x: number, y: number, z: number): Point?
     local ok, wx, wy, wz = call("ENTITY::GET_OFFSET_FROM_ENTITY_IN_WORLD_COORDS", "h,v3->v3", ent, x, y, z)
     if ok and type(wx) == "number" and type(wy) == "number" and type(wz) == "number" then
@@ -228,8 +217,7 @@ function M.offset(ent: string, x: number, y: number, z: number): Point?
     return nil
 end
 
--- The middle of a door's leaf at its origin's height and the leaf's normal (the model's y axis; a door's leaf spans
--- its x axis), as the game places the door now.
+-- A door's leaf spans the model's x axis; its normal is the y axis.
 function M.middle(d: Door): (Point?, number, number)
     local s = M.dimensions(d.model)
     if s == nil then
@@ -248,13 +236,12 @@ function M.middle(d: Door): (Point?, number, number)
     return m, nx / len, ny / len
 end
 
--- The scripts' own lock and unlock: a flags request, mask 1, value 0 (unlock) or 1 (lock).
 function M.unlock(id: string): boolean
     call("OBJECT::_REQUEST_SET_DOOR_FLAGS", "u64,b,i32,i32,i32->", id, true, 1, 0, 0)
     return M.locked(id) == false
 end
 
--- Back to the game: our request goes and its own lock counts again; a door it does not lock by itself is locked by ours.
+-- A door the game does not lock by itself is locked by our request.
 function M.hand_back(id: string)
     call("OBJECT::_CLEAR_DOOR_FLAGS_REQUEST", "u64,b->", id, true)
     if M.locked(id) ~= true then
@@ -266,8 +253,6 @@ function M.open(id: string, ratio: number)
     call("OBJECT::_SET_DOOR_OPEN_RATIO", "u64,f32,b,i32->", id, ratio, false, 2)
 end
 
--- After a fare went in by the door at `at`: a few seconds on, the door's state in the log, shut if still open; locked
--- again if we unlocked it, once the player is LOCK_AWAY from it.
 function M.after(id: string, unlocked: boolean, at: Point)
     table.insert(watched, { id = id, t = 0, unlocked = unlocked, at = at, seen = false })
 end
@@ -348,6 +333,11 @@ function M.tick(dt: number)
             end
         end
     end
+end
+
+-- A door we unlocked is still to be locked again.
+function M.watching(): boolean
+    return #watched > 0
 end
 
 function M.release()

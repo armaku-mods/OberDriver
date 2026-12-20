@@ -1,11 +1,6 @@
 --!strict
--- Behind the door. A fare used to be gone one step past the doorway, in plain view (user 12-16: never on the threshold). Now
--- they go on in and do what the place is for: a free seat first, else the bar, the counter, a shelf; failing that they just
--- go deeper. They are gone once nobody sees them; one who sits or stands at something stays until the player is off.
--- 1.0.2.1, read from the handlers: FIND_SCENARIO_OF_TYPE_HASH v3,u32,f32,b,b->h (a point of that type within the radius, of
--- the map or of a chair), _SCENARIO_POINT_GET_COORDS h,b->v3, _IS_SCENARIO_OCCUPIED h,b->b, TASK_USE_SCENARIO_POINT
--- h,h,i32,i32,b,b,u32,b,f32,b,b-> as the game's scripts give it (0, -1, 1, 0, 0, 0, -1.0, 0, 0). The list natives want an array
--- of the game's scripts.
+-- Behind the door: the fare goes on in and does what the place is for (a seat, the bar, a shelf), else just goes
+-- deeper. Gone once nobody sees them, never on the threshold.
 
 local U = require("ober_util")
 local Walk = require("ober_walk")
@@ -17,38 +12,31 @@ local call, log, distance = U.call, U.log, U.distance
 local M = {}
 
 type Point = { x: number, y: number, z: number }
--- `leaves`: the doorway's door ids; `mid`: its middle; f: the way in; `room`: the interior behind it, 0 none.
--- `cands`: the points farther in still to be asked of the path search; `ask`: its request; `why`: what became of the others.
 export type Inside = { mid: Point, fx: number, fy: number, room: number, leaves: { string }, t: number, st: number, step: string,
     hidden: number, on: boolean, out: number, cands: { Point }, ask: number?, ask_t: number, why: { string } }
 
--- Tables, bars, benches, sofas.
 local SEATS = {
     0x1D47D2B5, 0x1FE6514D, 0x15EA3162, 0xD86B0139, 0xA8D07DD7, 0x81769ACA, 0x3E5C6B0D, 0xA6268CB2, 0xA9947E59,
     0x016476CC, 0x900DBE8E, 0x757E6B1D, 0x1CDC344C, 0x4867E9C3, 0xB8C21A33, 0xFA6446E1, 0xDCB81ADD, 0x6E4D81EE,
     0xE401DEB2, 0x1EDC8D07,
 }
--- Bars, counters, shelves, the card terminal, a wall.
 local STANDS = {
     0x22244739, 0x95964261, 0xE713B2CA, 0xBCD362C5, 0xD09D982D, 0x7D7D1A98, 0x254CE80A, 0x8EFE1A7D, 0x1B0344F7,
     0x6C65611F, 0xFED8352F, 0x289A69E5, 0xA98783F1, 0x68AA60CB, 0xC6315488,
 }
--- Looked for this far in and around there; a point counts this far past the doorway, level with it.
 local MIDDLE, REACH, PAST, LEVEL = 5, 8, 1.5, 1.5
 local GO_ON = 1.2
 local DEEPER = { 9, 7, 5, 3.5 }
 -- The path search takes one request a second from all of us: a point it does not take for this long falls.
 local ASK_LIMIT = 5
--- On the way to a point or starting there at most this long.
 local LIMIT = 40
--- Out of view this long with the player this far: gone (one at a place only once the player has left).
 local HIDDEN, NOT_BESIDE, LEFT = 2, 10, 60
 
 local function depth(n: Inside, p: Point): number
     return (p.x - n.mid.x) * n.fx + (p.y - n.mid.y) * n.fy
 end
 
--- Asked a metre up, as ober_doors does: a path's points and the map's places lie on the floor.
+-- Asked a metre up: a path's points and the map's places lie on the floor.
 local function room_at(p: Point): number
     local ok, id = call("INTERIOR::GET_INTERIOR_AT_COORDS", "v3->i32", p.x, p.y, p.z + 1)
     return if ok and type(id) == "number" then id else 0
@@ -63,7 +51,6 @@ local function shuffled(list: { number }): { number }
     return out
 end
 
--- A free point of the room for a guest: its handle, type and place.
 local function free_point(n: Inside): (string?, number, Point?)
     local c = { x = n.mid.x + n.fx * MIDDLE, y = n.mid.y + n.fy * MIDDLE, z = n.mid.z }
     for _, list in { SEATS, STANDS } do
@@ -85,8 +72,7 @@ local function free_point(n: Inside): (string?, number, Point?)
     return nil, 0, nil
 end
 
--- Farther in: the points straight in from the doorway that lie in the room, deepest first, are asked of the game's path search
--- from where the fare stands (`asks_tick`). _FIND_CLOSEST_NAVMESH_POINT finds a point 2 of 28 times: no fare ever went on by it.
+-- Farther in by the path search: _FIND_CLOSEST_NAVMESH_POINT hardly ever finds a point.
 local function deeper(n: Inside)
     n.step, n.st, n.ask, n.ask_t, n.cands, n.why = "asks", 0, nil, 0, {}, {}
     for _, d in DEEPER do
@@ -100,7 +86,6 @@ local function deeper(n: Inside)
     end
 end
 
--- The walk goes to the end of the first path that ends in the room, past the doorway; with none, the walk in is the last one.
 local function asks_tick(ped: string, n: Inside, fp: Point, dt: number)
     local q = n.cands[1]
     if q == nil then
@@ -147,7 +132,6 @@ function M.begin(mid: Point, fx: number, fy: number, room: number, leaves: { str
         cands = {}, ask = nil, ask_t = 0, why = {} }
 end
 
--- The fare is taken off our hands before the path search answered.
 function M.drop(n: Inside?)
     if n ~= nil then
         Nav.drop(n.ask)
@@ -164,13 +148,11 @@ local function all_shut(n: Inside): boolean
     return true
 end
 
--- Why the fare can go now, or nil. `hid`: not on the screen or behind something; `away`: how far the player is.
 function M.tick(ped: string, n: Inside, fp: Point, dt: number, hid: boolean, away: number): string?
     n.t += dt
     n.st += dt
     n.hidden = if hid then n.hidden + dt else 0
     if n.room == 0 then
-        -- nothing behind this door: it shuts behind them
         if n.step == "in" and (depth(n, fp) > GO_ON or n.t > 2) then
             n.step = "shuts"
             for _, id in n.leaves do

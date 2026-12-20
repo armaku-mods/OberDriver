@@ -2,7 +2,7 @@
 
 # Ober Driver
 
-**v0.4.1.** A ride-hailing job on the phone: start a shift in the Ober Driver app and drive fares in almost any
+**v0.5.0.** A ride-hailing job on the phone: start a shift in the Ober Driver app and drive fares in almost any
 vehicle.
 
 This started as a revival of the old taxi job. A ride-hailing app suits today better, so it became Ober.
@@ -12,7 +12,7 @@ This started as a revival of the old taxi job. A ride-hailing app suits today be
 - **Own Ober Driver app** on the phone: today's earnings, your totals and records, one button to start or end a
   shift.
 - **Ride offers** with pickup and destination: accept or decline.
-- **1,375 pickup and drop-off points** all over the map: 480 houses and 895 places (shops, bars, clubs, offices and
+- **1,372 pickup and drop-off points** all over the map: 478 houses and 894 places (shops, bars, clubs, offices and
   more).
 - **Fares that act like people in the game:** they wait outside or come out of the door, greet you, find their way
   to your car and back home, and react to what happens around them and to how you treat them.
@@ -27,11 +27,11 @@ This started as a revival of the old taxi job. A ride-hailing app suits today be
 3. The next offer follows until you end the shift in the app.
 
 Stay near your car: leave it for too long and you lose the ride, walk too far away and your shift ends.
-A wrecked car ends the shift too, and so does pulling a fare out.
+Keep a fare waiting for too long and they leave. A wrecked car ends the shift too, and so does pulling a fare out.
 
 ## Known issues
 
-- The Ober Driver tile sits behind the Settings tile on the phone.
+- The Ober Driver tile sometimes opens the Settings app.
 - Fares only appear where other people are around.
 
 ## Requirements

@@ -1,6 +1,6 @@
 --!strict
--- Generated (area_pics_build.py): keys of the game's own UI pictures, per area label: its lettering (512 x 128) and a
--- photo with the part of it to show. Only the keys are ours; the pictures stay in the game.
+-- Keys of the game's own UI pictures, per area label: its lettering (512 x 128) and a photo with the part of it to
+-- show. Only the keys are ours; the pictures stay in the game.
 export type Photo = { key: string, u1: number, v1: number, u2: number, v2: number }
 export type Logo = { key: string, u1: number, u2: number, scale: number? }
 export type Area = { logo: Logo?, photo: Photo? }

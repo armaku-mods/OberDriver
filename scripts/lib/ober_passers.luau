@@ -1,6 +1,5 @@
 --!strict
--- The models of ordinary passers-by (a_m_* and a_f_* in the game's names), generated. Staff, police and gangs have models of
--- their own, and the clothes come with the model.
+-- The models of ordinary passers-by (a_m_*, a_f_*): staff, police and gangs have models of their own.
 return {
     ["0x00541A3823676E19"] = true, ["0x005EECF9D1881384"] = true, ["0x0323EA959DAF6D5C"] = true, -- vise-validate: ignore
     ["0x033F17DF59F39F96"] = true, ["0x03A4CC467E25A67B"] = true, ["0x041159A5E65ED72E"] = true, -- vise-validate: ignore

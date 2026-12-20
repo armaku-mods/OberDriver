@@ -1,6 +1,5 @@
 --!strict
--- What a ride pays: a base fare and a price per km of the planned route (a detour pays nothing), and a tip for a
--- fast ride that the cab's damage on the way cuts down (fast alone would be too cheap).
+-- What a ride pays: a base fare and a price per km of the planned route, a tip for speed that damage cuts down.
 
 local U = require("ober_util")
 local call, log = U.call, U.log
@@ -8,11 +7,10 @@ local call, log = U.call, U.log
 local M = {}
 
 local BASE, PER_KM = 12, 15
--- The ride's target time: the route at this speed plus some seconds to pull away (rides of 1.8-3.6 km took
--- 93-127 s, 19-28 m/s).
+-- The ride's target time: the route at this speed (m/s) plus some seconds to pull away.
 local REF_SPEED, PULL_AWAY = 20, 15
 local TIP_MAX = 0.5
--- Body + engine health lost that takes the whole tip. Both read 0..1 (1 whole).
+-- Body + engine health lost that takes the whole tip; both read 0..1.
 local DAMAGE_ALL = 0.3
 
 type Ride = { route_m: number, t: number, body: number, engine: number }
@@ -24,7 +22,6 @@ local function health(cab: string): (number, number)
     return if okb and type(body) == "number" then body else -1, if oke and type(engine) == "number" then engine else -1
 end
 
--- The fare named the destination: the clock runs from here.
 function M.start(cab: string, route_m: number)
     local body, engine = health(cab)
     ride = { route_m = route_m, t = 0, body = body, engine = engine }
@@ -43,7 +40,6 @@ function M.cancel()
     ride = nil
 end
 
--- At the destination: the fare and the tip in whole dollars.
 function M.finish(cab: string, route_m: number): (number, number)
     local fare = math.floor(BASE + route_m / 1000 * PER_KM + 0.5)
     local r = ride
@@ -68,11 +64,9 @@ function M.finish(cab: string, route_m: number): (number, number)
     return fare, tip
 end
 
--- The pay goes to the bank account (the shared account the pay app's income notice stands for).
 local BANK, WALLET = 0x545AA73A, 0x96F2DE61
 
--- Books `amount` to the player's BuckMe account; before the story opens it (no account item: -1) as cash in hand.
--- False when VISE lacks VISE::_ADD_CASH or neither is found; second, whether it went to the cash in hand.
+-- Before the story opens the account (-1) it goes to the cash in hand.
 function M.credit(amount: number): (boolean, boolean)
     local n = math.floor(amount + 0.5)
     local ok, balance = call("VISE::_ADD_CASH", "u32,i64->i64", BANK, n)

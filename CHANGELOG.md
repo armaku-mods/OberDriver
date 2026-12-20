@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.5.0
+
+New
+- The Ober Driver app opens anywhere. A shift still starts at the wheel of the car you want to drive.
+- Livelier fares, with a little more small talk.
+- Fares lose patience when you keep them waiting.
+
+Changes
+- Better offers: loading a save no longer brings up the same ones every time.
+- More room on foot while a fare is aboard.
+- 1,372 points: removed unneeded ones and made others easier to reach.
+
+Fixes
+- Loading a save during a shift.
+- Fares on their way to the door.
+
 ## 0.4.1
 
 New

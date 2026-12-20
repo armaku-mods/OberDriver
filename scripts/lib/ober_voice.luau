@@ -1,39 +1,48 @@
 --!strict
--- Spoken lines of the driver and the fare, from the game's own speech contexts (each a set of variations the game
--- chooses from). A line the voice lacks is refused by the game and stays silent (one protagonist has no "let's go").
+-- Spoken lines of the driver and the fare, from the game's own speech contexts. A line the voice lacks stays silent.
 
 local U = require("ober_util")
 local call, log, exists = U.call, U.log, U.exists
 
 local M = {}
 
--- Greeting and goodbye by the game's own request contexts, each speaker addressing the other (speech probe 12-15:
--- the plain native plays them all). The person's reaction context DA68DAB1 used before only shouted "Hello!" or was
--- unfriendly with some people.
-M.FARE_GREET = 0x9C023ECA -- generic_greet: "Why hello!", "Hey there!"
-M.FARE_BYE = 0x9AE2B3FC -- bye: "Bye now!" (the protagonists' voices lack it)
--- From the kerb to the cab that comes (probe 12-18, some ten people): greet_player_high is the call from afar (said at
--- 32 m, refused within 5 m every time), greet_player raises a hand with many people, not always; then generic_greet.
+M.FARE_GREET = 0x9C023ECA -- generic_greet
+M.FARE_BYE = 0x9AE2B3FC -- goodbye_response
 M.FARE_HAILS = { 0xA5AE8870, 0x9CC6B259, 0x9C023ECA }
-M.FARE_THANKS = 0x697B520F -- "appreciate it"
-M.FARE_THANKS_MEH = 0x3844C3A7 -- "so, thanks I guess"
-M.FARE_CANCELLED = { 0x26EE6CFC, 0xE49E566B, 0xD24FF087 } -- angry muttering; else a curse (not every voice has it)
-M.DRIVER_GREETS = { 0x891C6839, 0x9123729A } -- the game's greet request, greet_friendly (user 12-15: both fit)
-M.DRIVER_THANKS = 0x697B520F -- "thanks", "appreciate it"
-M.DRIVER_THANKS_MEH = 0x3844C3A7 -- "eh thanks", "thanks I guess"
-M.DRIVER_THANKS_BIG = 0x6BAB3DDF -- "thank you", "appreciate it"
-M.DRIVER_BACK = 0xD9530DD7 -- "I'm coming", "let's go" (one protagonist only)
+M.FARE_CANCELLED = { 0x26EE6CFC, 0xD24FF087 } -- angry muttering; else a curse (not every voice has it)
+M.FARE_FURIOUS = { 0x6EA1C6E4 } -- go_to_hell
+M.FARE_FURIOUS_TOO = { 0x42EE62FA, 0x6EA1C6E4 } -- fuck_you_back
+M.DRIVER_GREETS = { 0x891C6839, 0x9123729A } -- greet_response, greet_friendly
+M.DRIVER_THANKS = 0x697B520F -- thanks_friendly
+M.DRIVER_THANKS_MEH = 0x3844C3A7 -- a grudging thanks
+M.DRIVER_THANKS_BIG = 0x6BAB3DDF -- a warm thanks
+M.DRIVER_THANKS_TOO = 0x5D3AF41E -- thanks_compliment
+M.DRIVER_BYE_MAN = 0x1EDC3A76
+M.DRIVER_BYE_WOMAN = 0x7EED55F4
+M.DRIVER_BYE_ANY = 0x18628258 -- greet_friendly_farewell
+M.DRIVER_BACK = 0x9AA401BA -- "you good?"
 M.DRIVER_CANCELLED = 0xD8A99553 -- "oh man", "that sucks"
+-- Requests the game answers by its own speech rules. It keeps what the fare said to the player, but not what a script
+-- had the player say: the fare's side is asked for, never left to the rules.
+M.FARE_ASKS = 0x0E4F9AFF -- whats_up
+M.DRIVER_ANSWERS = 0xE5698E4E -- greet_second
+M.FARE_AGREES = 0x9ABD92CE -- greet_response_second
 
 local PARAMS = 0xA7D938A5 -- the struct's default (SPEECH_PARAMS_BEAT)
 
--- A line held for someone to get out of a car is dropped after this long (a fare who never leaves the cab).
 local HELD_MAX = 20
 
 type Line = { ped: string, context: number | { number }, at: number, to: string?, hand: boolean?, out: string?, wait: number,
     since: number }
 local queue: { Line } = {}
 local told = -1
+
+export type Turn = { who: string, ped: string, context: number | { number }, to: string?, hand: boolean?, gap: number?,
+    after: number?, out: string?, or_else: { Turn }? }
+type Talk = { name: string, turns: { Turn }, at: number, phase: string, since: number, begun: number?, quiet: number,
+    asked: number, plays: number }
+local talk: Talk? = nil
+local TALK_GAP, QUIET, BLIND, LINE_MAX = 0.6, 0.25, 3.0, 9
 
 -- PLAY_PED_AMBIENT_SPEECH_NATIVE's struct as the game's scripts fill it (field fX at buffer 8 + X); `to`: the one
 -- spoken to (f24), whom the game's speech rules pick the line by.
@@ -55,11 +64,10 @@ local function speech_struct(context: number, to: string?): buffer
     return b
 end
 
--- `hand`: whether the game may add a gesture to the line (nil: as the speaker is set), and with true only once the
--- speaker is on foot. The switch is the game's own, off as its scripts turn it off.
-local function play(ped: string, context: number | { number }, to: string?, hand: boolean?)
+-- The game's own gesture switch, turned off as its scripts do.
+local function play(ped: string, context: number | { number }, to: string?, hand: boolean?): number?
     if not exists(ped) then
-        return
+        return nil
     end
     if hand ~= nil then
         local on = hand
@@ -73,14 +81,12 @@ local function play(ped: string, context: number | { number }, to: string?, hand
         local ok, said = call("AUDIO::PLAY_PED_AMBIENT_SPEECH_NATIVE", "h,sbuf->b", ped, speech_struct(c, to))
         log(string.format("speech %08X: %s", c, if ok and said then "said" else "not said"))
         if ok and said then
-            return
+            return c
         end
     end
+    return nil
 end
 
--- Says `context` on `ped` to `to` after `delay` seconds (0: now); of a list, the first one the voice has. With `out`
--- the delay starts once that person is in no vehicle any more (user 12-18: at the stop the driver speaks the moment the
--- fare gets out, and only then is the fare free to speak).
 function M.say(ped: string?, context: number | { number }, delay: number?, to: string?, hand: boolean?, out: string?)
     if ped == nil then
         return
@@ -94,7 +100,90 @@ function M.say(ped: string?, context: number | { number }, delay: number?, to: s
     end
 end
 
+function M.talk(name: string, turns: { Turn })
+    if talk ~= nil then
+        log(string.format("talk %s: dropped at line %d of %d for the talk %s", talk.name, talk.at, #talk.turns, name))
+    end
+    talk = { name = name, turns = turns, at = 1, phase = "wait", since = U.clock, quiet = -1, asked = 0, plays = 0 }
+end
+
+local function next_turn(t: Talk)
+    t.at += 1
+    t.phase, t.since, t.begun, t.quiet, t.plays = "wait", U.clock, nil, -1, 0
+end
+
+local function talk_tick()
+    local t = talk
+    if t == nil then
+        return
+    end
+    local turn = t.turns[t.at]
+    if turn == nil then
+        log(string.format("talk %s: over", t.name))
+        talk = nil
+        return
+    end
+    if not exists(turn.ped) then
+        log(string.format("talk %s: the %s is gone at line %d of %d", t.name, turn.who, t.at, #t.turns))
+        talk = nil
+        return
+    end
+    if t.phase == "wait" then
+        local out = turn.out
+        if out ~= nil then
+            if not exists(out) or U.clock - t.since > HELD_MAX then
+                log(string.format("talk %s: dropped, nobody got out of the car within %d s", t.name, HELD_MAX))
+                talk = nil
+                return
+            end
+            local ok, riding = call("PED::IS_PED_IN_ANY_VEHICLE", "h,b,b,b->b", out, false, false, false)
+            if not ok or riding ~= false then
+                return
+            end
+            turn.out = nil
+            t.since = U.clock
+        end
+        if U.clock - t.since < (if t.at == 1 then 0 else turn.gap or TALK_GAP) or U.clock < (turn.after or 0) then
+            return
+        end
+        local said = play(turn.ped, turn.context, turn.to, turn.hand)
+        if said == nil then
+            local rest = turn.or_else
+            log(string.format("talk %s: line %d of %d, the %s: refused%s", t.name, t.at, #t.turns, turn.who,
+                if rest ~= nil then ", the other lines instead" else ""))
+            if rest ~= nil then
+                t.turns, t.at = rest, 0
+            end
+            next_turn(t)
+            t.since = U.clock - TALK_GAP
+            return
+        end
+        t.phase, t.since, t.asked = "listen", U.clock, said
+        return
+    end
+    local oks, speaking = call("AUDIO::IS_ANY_SPEECH_PLAYING", "h->b", turn.ped)
+    local heard = oks and speaking == true
+    local waited = U.clock - t.since
+    if heard then
+        t.begun = t.begun or waited
+        t.quiet = -1
+        if t.plays == 0 then
+            local okc, now = call("AUDIO::_GET_PLAYING_SPEECH_CONTEXT", "h->u32", turn.ped)
+            t.plays = if okc and type(now) == "number" then bit32.band(now, 0xFFFFFFFF) else 0
+        end
+    elseif t.begun ~= nil and t.quiet < 0 then
+        t.quiet = U.clock
+    end
+    if (t.begun == nil and waited >= BLIND) or (t.begun ~= nil and not heard and U.clock - t.quiet >= QUIET) or waited >= LINE_MAX then
+        -- `plays` is the full joaat of the line the game made of the request
+        log(string.format("talk %s: line %d of %d, the %s: asked %08X, plays %08X, %.1f s%s", t.name, t.at, #t.turns, turn.who, t.asked,
+            t.plays, waited, if t.begun == nil then " (no reader saw it)" else ""))
+        next_turn(t)
+    end
+end
+
 function M.tick()
+    talk_tick()
     local i = 1
     while i <= #queue do
         local line = queue[i]
@@ -127,6 +216,11 @@ end
 
 function M.clear()
     table.clear(queue)
+    talk = nil
+end
+
+function M.busy(): boolean
+    return talk ~= nil or #queue > 0
 end
 
 return M

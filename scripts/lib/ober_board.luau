@@ -1,7 +1,6 @@
 --!strict
--- Getting in. Sent to a seat across the cab, the game takes the way through the driver's door and pulls the player out
--- (12-16: the walk round the cab went to where it had stood, 18 s before). So a fare gets the enter task only while they
--- stand on that seat's side; from the other one they walk round first, by the end of the cab that is free.
+-- Getting in. Sent to a seat across the cab the game walks through the driver's door and pulls the player out:
+-- the fare walks round first.
 
 local U = require("ober_util")
 local Text = require("ober_text")
@@ -13,7 +12,6 @@ local call, log, distance, position = U.call, U.log, U.distance, U.position
 local M = {}
 
 type Point = { x: number, y: number, z: number }
--- A point in the cab's own axes: metres ahead of its middle, metres to its right.
 type Leg = { f: number, r: number }
 type Way = { name: string, legs: { Leg }, length: number, shut: boolean }
 type Around = { cab: string, to: number, legs: { Leg }, at: number, t: number, limit: number, goal: Point, name: string,
@@ -21,15 +19,11 @@ type Around = { cab: string, to: number, legs: { Leg }, at: number, t: number, l
 
 local walks: { [string]: Around } = {}
 local LEG_DONE, LEG_SECONDS = 1.2, 4
--- Off the cab's ends and sides, and where its front door is.
 local GAP, OUT, DOOR = 0.8, 0.95, 0.6
 -- Without the model's box: a saloon.
 local LENGTH, WIDTH = 2.4, 0.95
--- The goal of a leg moves with the cab; the walk is given anew once it is this far off.
 local SHIFTED = 0.7
 
--- "Stop the vehicle": there while the cab rolls and the fare is still on the way in, gone as soon as it stands or the
--- fare is on the seat (user 12-16: the player drives off without seeing it again).
 local ROLLS, STANDS = 1.0, 0.3
 local rolls = false
 function M.stop_line(wanted: boolean, v: number)
@@ -41,14 +35,13 @@ function M.stop_line(wanted: boolean, v: number)
     end
 end
 
--- Held by the cab: from the animation onto the seat on, the door still open (the game's scripts ask with 1, 0, 1), well
--- before IS_PED_SITTING_IN_VEHICLE.
+-- Held by the cab from the animation onto the seat on, door still open (asked with 1, 0, 1 as the game's scripts
+-- do), well before IS_PED_SITTING_IN_VEHICLE.
 function M.on_seat(ped: string, cab: string): boolean
     local ok, yes = call("PED::IS_PED_IN_VEHICLE", "h,h,b,b,b->b", ped, cab, true, false, true)
     return ok and yes == true
 end
 
--- From the cab's middle to its front, its back, its sides and its floor (below 0).
 local function size(cab: string): (number, number, number, number)
     local model = U.model_of(cab)
     local box = if model ~= nil then Doors.dimensions(model) else nil
@@ -58,7 +51,6 @@ local function size(cab: string): (number, number, number, number)
     return box[5], -box[2], (box[4] - box[1]) / 2, box[3]
 end
 
--- Where `p` is from the cab: metres ahead, metres to the right.
 local function seen_from(cab: string, p: Point): Leg?
     local c = position(cab)
     local ok, fx, fy = call("ENTITY::GET_ENTITY_FORWARD_VECTOR", "h->v3", cab)
@@ -73,7 +65,6 @@ local function in_world(cab: string, leg: Leg, up: number?): Point?
     return Doors.offset(cab, leg.r, leg.f, up or 0)
 end
 
--- The side of the cab the fare is on; `clear`: beside it or past its width, not straight ahead or behind.
 function M.side_of(cab: string, fare: string): (string?, boolean)
     local p = position(fare)
     local at = if p ~= nil then seen_from(cab, p :: Point) else nil
@@ -86,13 +77,11 @@ end
 
 M.seen_from = seen_from
 
--- A point beside the cab on that side.
 function M.beside(cab: string, side: string): Point?
     local _, _, half = size(cab)
     return in_world(cab, { f = 0, r = (if side == "right" then 1 else -1) * (half + 0.85) })
 end
 
--- The first point by the cab on the fare's way: beside it, or off its near corner.
 function M.near(cab: string, fare: string): Point?
     local p = position(fare)
     local at = if p ~= nil then seen_from(cab, p :: Point) else nil
@@ -103,8 +92,7 @@ function M.near(cab: string, fare: string): Point?
     return in_world(cab, { f = math.clamp(at.f, -back - GAP, front + GAP), r = (if at.r < 0 then -1 else 1) * (half + OUT) })
 end
 
--- What stands in the way between two points: the game's own line test against walls, vehicles and objects, at knee and at
--- chest height. Unknown counts as free.
+-- The game's line test at knee and chest height; unknown counts as free.
 local WHAT = 1 + 2 + 16 -- map, vehicles, objects; no people
 local KNEE, CHEST = 0.45, 1.1
 local function shut(cab: string, a: Leg, b: Leg, floor: number): boolean
@@ -126,7 +114,6 @@ local function shut(cab: string, a: Leg, b: Leg, floor: number): boolean
     return false
 end
 
--- The ways from where the fare is to the door on side `to` (1 right, -1 left), the free ones first, the short one first.
 local function ways(cab: string, from: Leg, to: number, tried: { [string]: boolean }): { Way }
     local front, back, half, floor = size(cab)
     local out = half + OUT
@@ -151,7 +138,6 @@ local function ways(cab: string, from: Leg, to: number, tried: { [string]: boole
             w.shut = w.shut or shut(cab, a, b, floor)
             a = b
         end
-        -- wide enough for a body between the cab's end and what stands before it
         local wide = sign * 0.35
         w.shut = w.shut or shut(cab, { f = f + wide, r = -out }, { f = f + wide, r = out }, floor)
         table.insert(list, w)
@@ -175,7 +161,6 @@ local function give_leg(fare: string, w: Around): boolean
     return Walk.straight(fare, goal :: Point, math.floor((w.limit + 2) * 1000))
 end
 
--- The next way round that is free; false when none is left.
 local function set_out(fare: string, cab: string, to: number, tried: { [string]: boolean }): boolean
     local p = position(fare)
     local from = if p ~= nil then seen_from(cab, p :: Point) else nil
@@ -198,19 +183,16 @@ local function set_out(fare: string, cab: string, to: number, tried: { [string]:
     return give_leg(fare, a)
 end
 
--- Starts the walk round the cab to its side `side`; false when no way round is free.
 function M.around(fare: string, cab: string, side: string): boolean
     walks[fare] = nil
     return set_out(fare, cab, if side == "right" then 1 else -1, {})
 end
 
--- The go-straight task outlives a later enter task: once the fare sat down it took them out of the cab again and
--- held them at the last leg's point, so it is cleared before they get in.
+-- The go-straight task outlives a later enter task: cleared before they get in.
 local function clear(fare: string)
     call("TASK::CLEAR_PED_TASKS", "h,b->", fare, false)
 end
 
--- "walking", "there", or "stuck" when neither way leads round.
 function M.tick(fare: string, dt: number): string
     local w = walks[fare]
     if w == nil then

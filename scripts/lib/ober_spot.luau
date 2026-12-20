@@ -1,6 +1,5 @@
 --!strict
--- Where a fare waits at a pickup, settled by the game's foot path search before the fare is made: the spot at the
--- street, and for a house with a door the walk from its door to the spot (moved out of ober_ride, 12-15).
+-- Where a fare waits at a pickup, settled by the game's foot path search before the fare is made.
 
 local U = require("ober_util")
 local Pick = require("ober_pick")
@@ -12,23 +11,17 @@ local call, log, distance = U.call, U.log, U.distance
 local M = {}
 
 type Point = { x: number, y: number, z: number }
--- The fields of a ride's job this works on.
 export type Settling = { pickup: Pick.Place, spot: Point?, spot_cand: Point?, spot_ask: number?, spot_said: boolean?,
     spot_cleared: string?, door_cand: Point?, door_ask: number?, door_done: boolean?, door_cleared: string?,
     door_at: Point?, variant: string?, timer: number }
 
--- No spot for the fare yet: tried again (every SPOT_RETRY s) while the cab comes closer, the last time this near, so
--- the fare stands there before the cab does.
+-- The last try this far off, so the fare stands there before the cab does.
 local SPOT_LAST, SPOT_RETRY = 100, 1
--- A fare from a house comes out of its door when the door lies this far from the spot.
 local DOOR_WALK_MIN, DOOR_WALK_MAX = 4, 45
--- A spawn this far above the spot stands on an upper floor (a motel walkway): it walks down by the nav mesh first;
--- the enter task alone ran into the railing.
+-- On an upper floor the enter task alone runs into the railing: down by the nav mesh first.
 M.UPPER_FLOOR = 2.0
 local UPPER_FLOOR = M.UPPER_FLOOR
 
--- Where a fare from a house could come from: outside its door (the map data's door, not a yard guess); nil for
--- places, mailbox houses or no door spot. Its walk to the spot is checked next.
 local function door_candidate(p: Pick.Place, spot: Point): Point?
     local door = p.door
     if not p.home or door == nil then
@@ -44,9 +37,7 @@ local function door_candidate(p: Pick.Place, spot: Point): Point?
     return q
 end
 
--- A spawn closer to the cab than this would appear in front of it (a retry after a spawn that never showed): the
--- fare comes from a pavement point about SPAWN_AWAY metres beyond the spot instead and walks to it; failing that,
--- from a house's door when it has a walk to the spot and is not in view.
+-- A spawn this close would appear in front of the cab.
 M.SPAWN_GAP = 35
 local SPAWN_GAP, SPAWN_AWAY, YARD_GAP = M.SPAWN_GAP, 30, 12
 function M.away_spawn(spot: Point, cab_at: Point, door_at: Point?): Point?
@@ -76,11 +67,7 @@ local function interior_at(p: Point): number
     return if ok and type(id) == "number" then id else 0
 end
 
--- The fare spot, settled by the game's walks: a candidate at the street (on the last try with none, the kerb point
--- itself), then the walk from the kerb to it; the spot is the walk's last point, on the ground (never on a fence or
--- beside a mailbox on top of something). For a house with a door, then the walk from its door to the spot, and how
--- this fare comes. "busy" while the game answers (one request a second), "done", or "failed" (no walk even at the
--- kerb). Asked near the pickup only (ober_ride): far off the nav mesh is not loaded and every walk reads "none".
+-- Asked near the pickup only: far off the nav mesh is not loaded and every walk reads "none".
 function M.settle(j: Settling, d: number): string
     local p = j.pickup
     local kerb: Point = { x = p.x, y = p.y, z = p.z }
@@ -142,8 +129,7 @@ function M.settle(j: Settling, d: number): string
             end
         end
         local spot = w.points[#w.points]
-        -- the search walks through shop doors: a spot in another interior than the kerb's (the back room of a salon)
-        -- may lie behind a door the game keeps locked, and the fare never came out
+        -- the search walks through shop doors: a spot in another interior may lie behind a door the game keeps locked
         if p.wait == nil and distance(cand, kerb) > 0.5 and interior_at(spot) ~= interior_at(kerb) then
             log(string.format("spot %.1f %.1f %.1f lies indoors (walk %.0f m): the fare waits at the kerb", spot.x,
                 spot.y, spot.z, w.length))
@@ -197,7 +183,6 @@ function M.settle(j: Settling, d: number): string
     return "done"
 end
 
--- The blocks of the walks at the pickup go once the fare sits in the cab or the ride ends.
 function M.release()
     Clear.release("pickup spot")
     Clear.release("pickup door")

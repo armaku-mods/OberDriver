@@ -1,14 +1,10 @@
 --!strict
--- Ober's totals (rides, distance, money, the best run of rides in a row, the game day's rides and money, rides per
--- area), kept in the story save: VISE writes them as a blob of the save, so they belong to a save like the money,
--- and a save without them starts at 0.
+-- Ober's totals, kept as a blob in the story save: they belong to a save like the money.
 
 local U = require("ober_util")
 
 local M = {}
 
--- `day`: the game date of `day_rides`/`day_money` (year * 10000 + month * 100 + day); `areas`: rides per area
--- label of the drop-off.
 export type Stats = { rides: number, meters: number, money: number, best: number, day: number, day_rides: number,
     day_money: number, areas: { [number]: number } }
 
@@ -18,13 +14,10 @@ end
 
 M.now = empty()
 local BLOB = "Ober Stats"
--- the save generation the totals belong to; nil until first read
 local save_gen: number? = nil
--- VISE did not read our blob at this load (first asked for after the load began): the save keeps its old totals and
--- this session's rides are only counted here.
+-- VISE did not read our blob at this load: the save keeps its old totals, this session's rides count only here.
 local not_read = false
 
--- A save keeps at most 4096 bytes of ours: the areas with the fewest rides are left out past AREAS_BYTES.
 local AREAS_BYTES = 3500
 
 local function text_of(s: Stats): string
@@ -70,7 +63,6 @@ local function from_text(text: string?): Stats
     return s
 end
 
--- The game's date as one number (a game day lasts about 2 h of real time).
 local function game_day(): number
     local oky, y = U.call("CLOCK::GET_CLOCK_YEAR", "->i32")
     local okm, m = U.call("CLOCK::GET_CLOCK_MONTH", "->i32")
@@ -107,7 +99,6 @@ local function save()
     end
 end
 
--- A finished ride (to a drop-off in the area of `area_label`, 0 for none): added and handed to the save.
 function M.add(meters: number, money: number, area_label: number)
     local s = M.now
     s.rides += 1
@@ -125,7 +116,6 @@ function M.add(meters: number, money: number, area_label: number)
     save()
 end
 
--- The shift's run of rides in a row now: a new best is kept.
 function M.streak(n: number)
     if n > M.now.best then
         M.now.best = n
@@ -133,7 +123,6 @@ function M.streak(n: number)
     end
 end
 
--- The game day's rides and money (none when the last ride was on another day).
 function M.today(): (number, number)
     local s = M.now
     if s.day == 0 or s.day ~= game_day() then
@@ -142,7 +131,6 @@ function M.today(): (number, number)
     return s.day_rides, s.day_money
 end
 
--- The area label with the most rides, 0 for none.
 function M.top_area(): number
     local best, most = 0, 0
     for label, n in M.now.areas do
@@ -153,7 +141,6 @@ function M.top_area(): number
     return best
 end
 
--- Reads the totals of a story save the game loaded. True when another save was loaded after the first read.
 function M.tick(): boolean
     local g = gameui()
     if g == nil or g.save_get == nil then

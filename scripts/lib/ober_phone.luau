@@ -1,11 +1,6 @@
 --!strict
--- Ober's screen inside the phone: a display surface of ours put on the phone in the hand, drawn every frame with
--- sprites of our own pictures (as VICEHUSTLING's TRAP app does). Needs VISE ticking every game frame (0.6.0,
--- game_tick = frame): a frame without the sprites shows the surface empty.
--- 1.0.2.1: _ALLOCATE_RENDER_TARGET i32,i32,i32,b->i32 (690 x 1206 as the phone's), _UPDATE_RENDER_TARGET_ON_ENTITY
--- h,i32,i32 (entity, 0, surface), HUD::_GET_ENTITY_RENDER_TARGET_ID h,i32->i32 (the phone's own, given back),
--- HUD::SET_TEXT_RENDER_ID i32 (0: the screen), _DRAW_SCRIPT_SPRITE_WITH_UV (picture's store key, its name hash, middle
--- x, y, w, h in parts of the surface, turn, r, g, b, a 0..255, u1, v1, u2, v2).
+-- Ober's screen inside the phone: a surface of ours on the phone in the hand, drawn every frame
+-- (a frame without the sprites shows it empty).
 
 local U = require("ober_util")
 local Glyphs = require("ober_glyphs")
@@ -16,7 +11,7 @@ local call, log = U.call, U.log
 local M = {}
 
 M.W, M.H = 690, 1206
--- Frames drawn into the surface before it goes on the phone (an empty one showed the phone's lock screen).
+-- Frames drawn into the surface before it goes on the phone (an empty one shows the phone's lock screen).
 local WARM = 3
 
 export type Colour = { number }
@@ -76,7 +71,6 @@ local function find_phone(me: string): string?
     return nil
 end
 
--- The phone's display back to the game, our surface released.
 function M.detach()
     if rt >= 0 then
         if linked and phone ~= nil and vise.native.handle_valid(phone :: string) and rt_was >= 0 then
@@ -88,7 +82,6 @@ function M.detach()
     rt, rt_was, phone, linked, drawn = -1, -1, nil, false, 0
 end
 
--- A surface ready to draw into for the phone in the hand; false when there is no phone in a hand.
 local function attach(me: string): boolean
     local p = find_phone(me)
     if p == nil then
@@ -109,7 +102,6 @@ local function attach(me: string): boolean
     return true
 end
 
--- Draws a frame with `paint` into the phone's display; false when there is none to draw into.
 function M.frame(me: string, paint: () -> ()): boolean
     if not M.ready() or not attach(me) then
         return false
@@ -129,7 +121,7 @@ function M.frame(me: string, paint: () -> ()): boolean
     return true
 end
 
--- ---- drawing, in surface pixels (690 x 1206, y down) ----
+-- Drawing, in surface pixels (690 x 1206, y down).
 
 local N = vise.native.call
 local SPRITE = "GRAPHICS::_DRAW_SCRIPT_SPRITE_WITH_UV"
@@ -149,7 +141,6 @@ function M.circle(cx: number, cy: number, r: number, c: Colour, a: number?)
     sprite(pics.ober_round, cx - r, cy - r, 2 * r, 2 * r, c, a or 1, 0, 0, 1, 1)
 end
 
--- A box with round corners of radius r: the middle as three boxes, the corners as quarters of the disc.
 function M.round_rect(x: number, y: number, w: number, h: number, r: number, c: Colour, a: number?)
     local al = a or 1
     r = math.min(r, w / 2, h / 2)
@@ -167,7 +158,6 @@ function M.round_rect(x: number, y: number, w: number, h: number, r: number, c: 
     sprite(d, x + w - r, y + h - r, r, r, c, al, 0.5, 0.5, 1, 1)
 end
 
--- Our own drawings (ui_build.py): x, y, width and height in the picture.
 local UI = {
     streets = { 0, 0, 690, 450 }, route = { 0, 450, 690, 450 }, mark = { 700, 4, 96, 96 }, car = { 804, 4, 96, 96 },
     play = { 908, 4, 96, 96 }, stop = { 700, 108, 96, 96 }, case = { 804, 108, 96, 96 }, coins = { 908, 108, 96, 96 },
@@ -182,13 +172,12 @@ function M.drawing(name: string, x: number, y: number, w: number, h: number, c: 
     end
 end
 
--- Parts of the mask picture (make_masks.py), half a pixel in: the ramp runs from clear to solid.
+-- Half a pixel in: the ramp runs from clear to solid.
 local MASKS = {
     ramp = { 0.5 / 512, 0.5 / 256, 255.5 / 512, 255.5 / 256 },
     corner = { 320.5 / 512, 0.5 / 256, 447.5 / 512, 127.5 / 256 },
 }
 
--- A fade into `c`, solid at its left side.
 function M.fade_left(x: number, y: number, w: number, h: number, c: Colour, a: number?)
     local p = pics.ober_masks
     if p ~= nil then
@@ -197,7 +186,6 @@ function M.fade_left(x: number, y: number, w: number, h: number, c: Colour, a: n
     end
 end
 
--- Round corners for a picture's right side: what lies outside them painted over with `c`, the colour behind.
 function M.round_right(x: number, y: number, w: number, h: number, r: number, c: Colour, a: number?)
     local p = pics.ober_masks
     if p == nil then
@@ -208,12 +196,11 @@ function M.round_right(x: number, y: number, w: number, h: number, r: number, c:
     sprite(p, x + w - r, y + h - r, r, r, c, a or 1, m[3], m[4], m[1], m[2])
 end
 
--- ---- the game's own UI pictures, by key (needs a VISE whose texture_set takes single pictures) ----
+-- The game's own UI pictures (needs VISE's single-picture texture_set).
 
 local KEEP = 2.0 -- seconds a picture is held after it was last drawn
 local held: { [string]: number } = {}
 
--- Asks for a picture of the game; true once it can be drawn.
 function M.game_ready(key: string): boolean
     local g = (vise :: any).gameui
     if g == nil or g.texture_set == nil then
@@ -226,20 +213,18 @@ function M.game_ready(key: string): boolean
     return ok and there == true
 end
 
--- The part u1, v1 to u2, v2 of a picture of the game (0 to 1; all of it when left out); false while there is none.
 function M.game_image(key: string, x: number, y: number, w: number, h: number, c: Colour, a: number?, u1: number?,
     v1: number?, u2: number?, v2: number?): boolean
     if not M.game_ready(key) then
         return false
     end
-    -- a picture's key is its group's handle too (a group of one)
+    -- A picture's key is its group's handle too (a group of one).
     N("GRAPHICS::_DRAW_SPRITE_WITH_UV", "u64,u64,f32,f32,f32,f32,f32,i32,i32,i32,i32,f32,f32,f32,f32->", key, key,
         (x + w / 2) / M.W, (y + h / 2) / M.H, w / M.W, h / M.H, 0, c[1], c[2], c[3],
         math.floor((a or 1) * 255 + 0.5), u1 or 0, v1 or 0, u2 or 1, v2 or 1)
     return true
 end
 
--- Pictures not drawn for a while go back to the game; all of them when `all`.
 function M.game_release(all: boolean?)
     for key, at in held do
         if all or U.clock - at > KEEP then
@@ -249,7 +234,7 @@ function M.game_release(all: boolean?)
     end
 end
 
--- The character codes of a UTF-8 text (forms of one to three bytes; others are left out). VISE's Luau has no utf8.
+-- VISE's Luau has no utf8 library.
 local function codes(s: string): { number }
     local out = {}
     local i, n = 1, #s
@@ -271,8 +256,6 @@ local function codes(s: string): { number }
     return out
 end
 
--- Chinese, Japanese and Korean characters (Noto Sans), only the ones the screen's words hold in that language: the
--- language's faces, nil for the languages Inter covers.
 local cjk: any = nil
 function M.language(lang: string?)
     cjk = if lang ~= nil then (Cjk.languages :: any)[lang] else nil
@@ -292,7 +275,6 @@ local function cjk_glyph(face: string, code: number): { number }?
     return (if HEAVY[face] then cjk.bold else cjk.regular)[code]
 end
 
--- The width of a text in a face ("regular", "medium", "semibold", "bold"; "huge" has figures only) at `size` pixels.
 function M.width(s: string, face: string, size: number): number
     local f = FACES[face]
     local w, last = 0, 0
@@ -312,7 +294,6 @@ function M.width(s: string, face: string, size: number): number
     return w * size / f.px
 end
 
--- Text with its top-left at x, y (`align` "right" or "center": x is that edge or the middle); its width.
 function M.text(x: number, y: number, s: string, face: string, size: number, c: Colour, a: number?,
     align: string?): number
     local f = FACES[face]
@@ -335,7 +316,7 @@ function M.text(x: number, y: number, s: string, face: string, size: number, c: 
         else
             local other = cjk_glyph(face, code)
             if other ~= nil then
-                -- its offsets count from the base line
+                -- Its offsets count from the base line.
                 local k = size / Cjk.px
                 sprite(pics.ober_cjk, pen + other[5] * k, y + f.ascent * scale + other[6] * k, other[3] * k, other[4] * k, c,
                     a or 1, other[1] / Cjk.width, other[2] / Cjk.height, (other[1] + other[3]) / Cjk.width,
@@ -350,14 +331,12 @@ end
 
 local CAP = 0.727 -- the height of Inter's capitals, in parts of the size
 
--- Text whose capitals have their middle at `cy`.
 function M.line(x: number, cy: number, s: string, face: string, size: number, c: Colour, a: number?,
     align: string?): number
     local f = FACES[face]
     return M.text(x, cy + size * CAP / 2 - f.ascent * size / f.px, s, face, size, c, a, align)
 end
 
--- The size, `size` at most, at which a text is no wider than `room`.
 function M.fit(s: string, face: string, size: number, room: number): number
     local w = M.width(s, face, size)
     return if w > room then size * room / w else size

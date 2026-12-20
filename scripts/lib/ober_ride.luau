@@ -1,6 +1,5 @@
 --!strict
--- A shift and its rides: once started at the wheel of a car, one fare after another. A fare waits near a drop
--- point, gets in once the cab stops beside them, names a destination and gets out there.
+-- A shift and its rides: one fare after another, from the pickup to the stop.
 
 local H = require("vise_helpers")
 local Pick = require("ober_pick")
@@ -31,9 +30,7 @@ Pick.init(call, log)
 
 local M = {}
 
--- Ride length by road: a band from a shuffled deck, a wish within it, then a place whose route lies in the band (or
--- the one closest to the wish). The player declines what they do not want, so offers run through every length from
--- the first on; the deck keeps one length from coming up many times in a row.
+-- A shuffled deck of bands: declines run through every length, and no length comes many times in a row.
 type Band = { cards: number, lo: number, hi: number }
 local RIDE_BANDS: { Band } = {
     { cards = 4, lo = Pick.RIDE_MIN, hi = 2000 },
@@ -44,81 +41,85 @@ local deck: { Band } = {}
 local SPAWN_RANGE = 150
 local SHOW_FARE = 40
 local BOARD_RANGE = 40
--- The fare gets out only this near the stop: stops keep 25 m from a crossing's centre (dropoints_build JUNCTION_GAP),
--- so the cab stands at least 16 m from it (a fare got out on a junction of the Keys' main road with 30 m).
+-- Stops keep 25 m from a crossing's centre: within this range the cab stands clear of it.
 local ARRIVE_RANGE = 9
 local STOPPED = 1.0 -- m/s
--- A tip of this share of the fare or more is thanked warmly (the tip goes up to half the fare).
-local BIG_TIP = 0.3
--- Within MEET_RANGE and slower than MEET_SPEED the fare walks toward the rolling cab, and "Stop the vehicle"
--- shows while it still rolls; faster than MEET_GIVE_UP again (or far off): they wait. A 6 m/s threshold came too
--- late: braking hard, the cab stood before the fare set off.
+-- A lower speed gate comes too late: braking hard, the cab stands before the fare sets off.
 local MEET_RANGE, MEET_SPEED, MEET_GIVE_UP = 25, 10.0, 14.0
--- A fare on the phone needs 2 to 4 s to put it away.
+-- A fare on the phone needs some seconds to put it away.
 local PHONE_AWAY = 45
--- Most fares greet the cab once, as they set off toward it (user 12-18: right after they start walking, rather later than
--- earlier; from afar, with the phone just away, it came too soon or not at all). They turn to the cab once it is this
--- near. The line is no task and cuts nothing; the game adds a raised hand to it now and then.
-local HAIL_SHARE, HAIL_FAR = 0.7, 40
--- Two lines that answer each other start this far apart (user 12-18: close together, at times nearly over each other,
--- never a pause between them).
+local HAIL_SHARE, HAIL_FAR = 0.5, 40
+-- A tip of this share of the fare or more is thanked warmly.
+local BIG_TIP = 0.3
+-- Without a tip the driver says the grudging thanks this often, else a goodbye where they have one for this fare.
+local MEH_SHARE = 0.5
+local BYE_GAP = 0.3
+local BACK_SHARE = 0.5
+-- Phone states that play well on a seated fare; cars only (on a motorbike the game takes none). A fare with
+-- a phone in hand does not move to the radio, so the phone gets its part of the ride and no more.
+local PHONE_SHARE, PHONE_LOOKS, PHONE_STOP = 0.5, { 0, 15, 6, 1, 17 }, 80
+-- No phone on a ride expected shorter than this; else out at this share of its expected seconds of driving,
+-- unless the stop is within PHONE_ROOM by then.
+local PHONE_MIN_RIDE, PHONE_FROM, PHONE_TO, PHONE_ROOM = 60, 0.5, 0.7, 300
+-- Share of phone fares who keep it and get in with it: such a phone is theirs, nothing is asked of it. Once the
+-- game reports none for PHONE_GONE s the ride's plan holds again, PHONE_PAUSE s of driving later at the earliest.
+local PHONE_KEEP, PHONE_GONE, PHONE_PAUSE = 0.5, 2, 20
+-- The session's pace (route metres over seconds of driving) estimates a ride's time, weighed against PACE_START
+-- as if PACE_PRIOR seconds had been driven at it.
+local PACE_START, PACE_PRIOR, PACE_MIN, PACE_MAX = 20, 120, 10, 30
+local pace_m, pace_s = 0, 0
+-- A cab that stands this long with the fare aboard loses the ride; at STAND_WARN the line says where to again.
+local STAND_LIMIT, STAND_WARN = 60, 40
+-- With the driver out the fare's events are free. A fare who leaves the cab then, this soon after, or fleeing
+-- or fighting, is the game's: the ride is over.
+local LOOSE_MEMORY = 5
+local BYE_SHARE = 0.3
+local last_answer: number? = nil
+-- Two lines that answer each other start this far apart: close together, never a pause between them.
 local TALK_GAP_MIN, TALK_GAP_MAX = 0.4, 1.0
--- Out of the cab: this long, or this far from it, and the ride is lost; with the fare inside half of it (user 12-16:
--- they see the driver go). The same again without a ride ends the shift.
--- The distances were 100 and 50 m until 12-18 (user: far too large, halve both; the times stay).
+local HELLO_TALK = 0.5
+-- Within 10 s of the fare's greeting the game's rules give the driver a remark on them instead of the answer.
+local HAIL_MEMORY = 10.5
 local WAITS_SECONDS, WAITS_METRES = 120, 50
--- Shift start -> first fare.
 local FIRST_FARE_DELAY = 3
 local FIND_LIMIT = 5
--- A search this long says so on the line (9 of 374 took longer than 3 s).
 local SEARCH_SAID = 4
 local SPAWN_TRIES = 3
 local RETRY_EVERY = 2
 local BOARD_LIMIT = 30
--- The fare's walk after the ride is planned from this far out: from 120 m the stop was not where the cab stopped (13 m
--- off) and the walk had no route from there (user 12-14: shortly before arrival is enough).
+-- Planned only near the stop: from farther off the cab's halt and the walk's start are not known yet.
 local PLAN_AHEAD = 20
--- A fare at a door walks out to the kerb once the cab is this near, so they meet there (user 12-14: out of the house
--- faster; they used to wait for the cab to stop).
 local PORCH_START = 80
 local LEAVE_LIMIT = 10
--- A fare walking out from a door gets in once this close to the stopped cab (the enter task alone over a long
--- walk ran out of time or into a railing).
+-- The enter task alone over a long walk runs out of time or into obstacles.
 local DOOR_ENTER = 12
--- The cab stands for the fare once it stood this long (slow for a moment 37 m off, the fare set out onto the road, 12-16);
--- right beside them at once.
+-- A moment of slow rolling is no stop: the fare would step onto the road.
 local STANDS_SECONDS, STANDS_NEAR = 1, 12
--- Moved on this far while the fare was still outside: they wait again. Farther than SPOT_LEFT from their spot they go back.
 local MOVED_ON, SPOT_LEFT = 3, 4
 local UPPER_FLOOR = Spot.UPPER_FLOOR
 local SOURCE_RANGE = 120
--- Seats 1 and 2 are rear left and right; a fare takes the rear seat on their side of the cab (getting in on the
--- far side, they climbed across and left that door open).
+-- The rear seat on the fare's own side: sent across, they climb over and leave the door open.
 local SEAT_LEFT, SEAT_RIGHT = { 1, 2, 0 }, { 2, 1, 0 }
--- SET_PED_CONFIG_FLAG ids (ePedScriptConfigFlags of 1.0.2.1, names from the game's own hash table).
+-- SET_PED_CONFIG_FLAG ids: ePedScriptConfigFlags indices of 1.0.2.1.
 local PCF_DISABLE_PANIC_IN_VEHICLE = 69
 local PCF_DONT_CLOSE_VEHICLE_DOOR = 546
 local PASSENGER_DOORS = Fare.PASSENGER_DOORS
 
 type Point = { x: number, y: number, z: number }
 type Place = Pick.Place
+type Turn = Voice.Turn
 
 type Job = {
     phase: string,
     cab: string,
     pickup: Place,
     spot: Point?,
-    -- a fare from a house comes out of its door: spawned here, walks to the spot
     spawn_at: Point?,
-    -- the fare spot: a candidate at the street, then the walk from the kerb to it (the spot is its last point)
     spot_cand: Point?,
     spot_ask: number?,
-    -- a house's door with a walk to the spot (its first point), and how this fare comes: "street" (waits there),
-    -- "door" (walks out of the door) or "porch" (waits at the door, walks out when the cab stops)
     door_cand: Point?,
     door_ask: number?,
     door_done: boolean?,
-    -- loose objects in the walk from the kerb / the door: "looked", or "blocked" and the walk asked again (ober_clear)
     spot_cleared: string?,
     door_cleared: string?,
     door_at: Point?,
@@ -127,6 +128,19 @@ type Job = {
     porch: boolean?,
     on_phone: boolean?,
     phone_away: boolean?,
+    phone_ride: boolean?,
+    phone_out: boolean?,
+    phone_over: boolean?,
+    phone_at: number?,
+    phone_look: number?,
+    keeps_phone: boolean?,
+    phone_kept: boolean?,
+    kept_gone: number?,
+    rolled: number?,
+    stood: number?,
+    stand_warned: boolean?,
+    loose: boolean?,
+    loose_at: number?,
     from_door: boolean?,
     walking: boolean,
     meeting: Point?,
@@ -135,6 +149,7 @@ type Job = {
     unwait_at: number?,
     hails: boolean?,
     hailed: boolean?,
+    hailed_at: number?,
     noticed: boolean?,
     door_after: Point?,
     yard_after: Pick.Yard?,
@@ -150,12 +165,10 @@ type Job = {
     before: { [string]: boolean }?,
     route_m: number?,
     choice: Pick.Choice?,
-    -- the ride wish and its band; searches for a destination after the first found none, and when the next starts
     wish: number?,
     band_lo: number?,
     band_hi: number?,
     dest_tries: number?,
-    -- the destination offered was marked fresh then (one planned again at boarding is marked when it stands)
     dest_marked: boolean?,
     dest_retry_at: number?,
     doors_at: number?,
@@ -173,8 +186,6 @@ type Job = {
     beside: number?,
     on_seat: number?,
     side: string?,
-    -- the way round the cab: the seat it leads to; walks to the other side the game was left to find; where the cab stood
-    -- when they set out, and how long it stands now
     around: number?,
     round: number?,
     no_way: boolean?,
@@ -186,28 +197,26 @@ type Job = {
 }
 
 local job: Job? = nil
--- After a cancel, so its text can be read; after a drop-off the next pickup is planned already and its route
--- follows as soon as the fare is out.
-local NEXT_DELAY, NEXT_AFTER_DROP = 6, 1.5
--- After a ride that broke off the next search waits until the words about it are over (user 12-18: no new route right
--- away; the offer came after 6 to 8 s and took them off the screen).
+local NEXT_DELAY = 6
+local NEXT_AFTER_DROP = 1.5
 local NEXT_AFTER_FAIL = 9
+-- Added to NEXT_AFTER_DROP or NEXT_AFTER_FAIL, and once the driver sits again after a ride that ended with
+-- them out: an offer never comes at a fixed moment nor the instant the driver sits down. After a drop-off it
+-- counts once more from the end of the stop's goodbye: the ride ends before the fare is out of the cab and speaks.
+local NEXT_MORE_MIN, NEXT_MORE_MAX = 1, 2
+local function next_more(): number
+    return NEXT_MORE_MIN + math.random() * (NEXT_MORE_MAX - NEXT_MORE_MIN)
+end
 local UNSEATED_LIMIT = 2
--- Seconds between wider destination searches after the second, while the cab moves on to other starts.
 local DEST_RETRY_WAIT = 3
--- A ride planned whole before it is offered: a pickup near the cab, then its destination from the pickup (with a
--- checked route: its length is what the offer shows and what the fare pays for).
 type Plan = { pick: Pick.Choice, dest: Pick.Choice?, wide: boolean, wish: number, lo: number, hi: number,
-    done: boolean }
--- `choosing`: the next ride, planned from the destination while a ride runs, or from the cab between rides.
--- `offered`: a ride offered to the player by its destination (ober_offer), `alt`: the next one, planned while it shows;
--- after a decline the next offer waits until `offer_at` (`ready` holds it meanwhile), so hammering Decline does not
--- spin through the town. `searching`: seconds without a ride found.
+    floor: number?, done: boolean }
+-- After a decline the next offer waits (offer_at): hammering Decline must not spin through the town.
+-- `parting`: when the last ride ended at its stop, until the goodbye there is over.
 type Shift = { cab: string, streak: number, next_at: number?, choosing: Plan?, offered: Plan?, alt: Plan?, ready: Plan?,
-    offer_at: number?, searching: number?, stop: Place? }
+    offer_at: number?, searching: number?, stop: Place?, away: boolean?, parting: number? }
 local DECLINE_PAUSE = 3
 local shift: Shift? = nil
--- What the driver did that costs the shift, until the main script has read it.
 local dismissed: string? = nil
 
 local function plan_cancel(p: Plan?)
@@ -217,7 +226,6 @@ local function plan_cancel(p: Plan?)
     end
 end
 
--- A planned ride's pickup, destination and ride length, or nil while planning or when it found none.
 local function planned(p: Plan?): (Place?, Place?, number?)
     if p == nil or not p.done or p.dest == nil then
         return nil, nil, nil
@@ -229,7 +237,6 @@ local function planned(p: Plan?): (Place?, Place?, number?)
     return p.pick.result, d.result, d.length
 end
 
--- The car the player drives (any road vehicle serves as the cab), or nil and why not.
 local function current_cab(): (string?, string?)
     local ped = H.player_ped()
     if ped == nil then
@@ -243,7 +250,7 @@ local function current_cab(): (string?, string?)
     if not okd or driver ~= ped then
         return nil, "not at the wheel"
     end
-    -- still at the wheel of a wreck: a new shift began in it and was lost again with the first ride
+    -- A wreck is no cab: a shift begun in one ends with its first ride.
     local okx, dead = call("ENTITY::IS_ENTITY_DEAD", "h->b", veh)
     if okx and dead then
         return nil, "the car is destroyed"
@@ -251,7 +258,6 @@ local function current_cab(): (string?, string?)
     return veh, nil
 end
 
--- At the wheel of any vehicle (the app works only there).
 local function at_wheel(): boolean
     local ped = H.player_ped()
     if ped == nil then
@@ -274,12 +280,10 @@ local function survey_doors(what: string, p: Place)
     Doors.survey(string.format("%s %s (%s)", what, p.name, kind), p.door or p.front or p)
 end
 
--- What ending now says, with or without a fare: one game line.
 local function offline_text(): string
     return Text.get(Text.TRIP_CANCELED)
 end
 
--- Who or what killed the fare (a passer-by shot one in the cab at the destination, 12-15).
 local function death_of(fare: string): string
     local oks, src = call("PED::GET_PED_SOURCE_OF_DEATH", "h->h", fare)
     local okc, cause = call("PED::GET_PED_CAUSE_OF_DEATH", "h->u32", fare)
@@ -293,13 +297,88 @@ local function death_of(fare: string): string
     return string.format("by %s, cause %08X", who, if okc and type(cause) == "number" then cause else 0)
 end
 
--- Ends the current ride; in a shift the next fare follows. `failed` breaks the run of rides; `fled`: the fare runs from
--- danger (no goodbye, no walk to a door).
-local function end_job(text: string?, failed: boolean?, fled: boolean?, dragged: boolean?)
+local function phone_off(j: Job)
+    if j.phone_out and j.fare ~= nil and exists(j.fare) then
+        call("MOBILE::_DESTROY_MOBILE_PHONE_FOR_PED", "h,b,b->", j.fare, false, false)
+        log("the fare puts the phone away")
+    end
+    j.phone_out, j.phone_over = false, true
+end
+
+local function pace(): number
+    return math.clamp((PACE_START * PACE_PRIOR + pace_m) / (PACE_PRIOR + pace_s), PACE_MIN, PACE_MAX)
+end
+
+local function has_phone(ped: string): (boolean, number)
+    local ok, state = call("MOBILE::_GET_MOBILE_PHONE_STATE_FOR_PED", "h->i32", ped)
+    local n = if ok and type(state) == "number" then state else -1
+    return n >= 0 and n < 0x80000000, n
+end
+
+local function ride_begins(j: Job)
+    j.rolled, j.stood, j.stand_warned = 0, 0, nil
+    if j.phone_kept and j.fare ~= nil then
+        local _, state = has_phone(j.fare)
+        log(string.format("the fare brought the phone from the kerb: the game reports phone state %d on the seat", state))
+    end
+    if not j.phone_ride or j.phone_over then
+        return
+    end
+    local seconds = (j.route_m or 0) / pace()
+    if Cabs.is_bike(j.cab) or seconds < PHONE_MIN_RIDE then
+        j.phone_over = true
+        log(string.format("no phone on this ride: about %.0f s at %.1f m/s%s", seconds, pace(), if seconds < PHONE_MIN_RIDE then "" else ", a motorbike"))
+        return
+    end
+    j.phone_at = seconds * (PHONE_FROM + math.random() * (PHONE_TO - PHONE_FROM))
+    j.phone_look = PHONE_LOOKS[math.random(#PHONE_LOOKS)]
+    log(string.format("the phone's plan: a ride of about %.0f s at %.1f m/s, phone state %d after %.0f s of driving", seconds, pace(),
+        j.phone_look :: number, j.phone_at :: number))
+end
+
+local function phone_tick(j: Job, fare: string, dt: number, to_stop: number)
+    if j.phone_kept then
+        if has_phone(fare) then
+            j.kept_gone = nil
+            return
+        end
+        j.kept_gone = (j.kept_gone or 0) + dt
+        if (j.kept_gone :: number) < PHONE_GONE then
+            return
+        end
+        j.phone_kept = nil
+        log(string.format("the phone the fare brought is away after %.0f s of driving", j.rolled or 0))
+        if j.phone_at ~= nil then
+            j.phone_at = math.max(j.phone_at :: number, (j.rolled or 0) + PHONE_PAUSE)
+        end
+    end
+    if not j.phone_ride or j.phone_over then
+        return
+    end
+    if to_stop < PHONE_STOP then
+        phone_off(j)
+        return
+    end
+    if j.phone_out or j.phone_at == nil or (j.rolled or 0) < (j.phone_at :: number) or Voice.busy() then
+        return
+    end
+    if to_stop < PHONE_ROOM then
+        j.phone_over = true
+        log(string.format("no phone any more: %.0f m to the stop when its time came", to_stop))
+        return
+    end
+    -- ped, unused, phone state, time (none), flag, phone model (default), flag
+    call("MOBILE::_CREATE_MOBILE_PHONE_FOR_PED", "h,i32,i32,f32,b,u64,b->", fare, 0, j.phone_look :: number, -1.0, false, 0, false)
+    j.phone_out = true
+    log(string.format("the fare takes the phone out (state %d) after %.0f s of driving", j.phone_look :: number, j.rolled or 0))
+end
+
+local function end_job(text: string?, failed: boolean?, fled: boolean?, dragged: boolean?, angry: boolean?, own: boolean?)
     local j = job
     if j == nil then
         return
     end
+    phone_off(j)
     Marks.clear_all()
     Line.off("leg")
     Line.off("stop")
@@ -309,7 +388,11 @@ local function end_job(text: string?, failed: boolean?, fled: boolean?, dragged:
     Nav.drop(j.door_ask)
     Spot.release()
     if failed and not fled and j.fare ~= nil then
-        Voice.say(j.fare, Voice.FARE_CANCELLED)
+        if angry then
+            Voice.say(j.fare, if math.random() < 0.5 then Voice.FARE_FURIOUS else Voice.FARE_FURIOUS_TOO, 0, H.player_ped())
+        else
+            Voice.say(j.fare, Voice.FARE_CANCELLED)
+        end
         Voice.say(H.player_ped(), Voice.DRIVER_CANCELLED, 1.5)
     end
     if j.fare ~= nil then
@@ -318,10 +401,12 @@ local function end_job(text: string?, failed: boolean?, fled: boolean?, dragged:
         Exit.forget(j.fare :: string)
         if dragged then
             Fare.dragged(j.fare :: string, j.cab)
+        elseif own then
+            Fare.own(j.fare :: string)
         elseif fled then
             Fare.flee(j.fare :: string)
         else
-            -- not at the stop: the ride broke off on the way
+            -- The last argument: not at the stop, the ride broke off on the way.
             Fare.release(j.fare :: string, j.cab, j.door_after, j.yard_after, j.home_after, j.no_way_after, j.phase ~= "leave")
         end
     end
@@ -339,11 +424,12 @@ local function end_job(text: string?, failed: boolean?, fled: boolean?, dragged:
                 log(string.format("the run of %d rides in a row ends", sh.streak))
             end
             sh.streak = 0
-            -- planned from a destination the cab never reached
+            -- Planned from a destination the cab never reached.
             plan_cancel(sh.choosing)
             sh.choosing = nil
         end
-        sh.next_at = U.clock + (if failed then NEXT_AFTER_FAIL else NEXT_AFTER_DROP)
+        sh.next_at = U.clock + (if failed then NEXT_AFTER_FAIL else NEXT_AFTER_DROP) + next_more()
+        sh.parting = if failed then nil else U.clock
     end
 end
 
@@ -368,7 +454,7 @@ local function stop_shift(text: string?, failed: boolean?)
     end
 end
 
--- A spawned ped comes without clothes and stays invisible: copy the outfit of a ped of the same model.
+-- A spawned ped is invisible and unclothed until it takes the outfit of a ped of its model.
 local function dress(fare: string, model: string?, source: string?, near: Point): boolean
     local src = source
     if src == nil or not exists(src) or model_of(src) ~= model then
@@ -410,12 +496,12 @@ local function dress(fare: string, model: string?, source: string?, near: Point)
     return applied
 end
 
--- A fare lives there (open grounds count as houses in the data, but have a name): they have the key, and it is their lot.
+-- Open grounds are houses in the data but have a name: not a home.
 local function own_house(p: Place): boolean
     return p.home == true and (p.label or 0) == 0
 end
 
--- A fare joins the player's relationship group (current and default): fares let go otherwise attack.
+-- In the player's relationship group: let go otherwise, fares attack.
 local function befriend(ped: string)
     local player = H.player_ped()
     if player == nil then
@@ -433,9 +519,19 @@ local function befriend(ped: string)
         group :: number))
 end
 
--- Out of the waiting scenario, for whatever comes next. Once begun it is seen to its end (`unwait_tick`): the cab went on
--- or the driver got out while the phone was put away, nobody asked again, and the fare stood without a task (12-16, 12-17).
+-- Seen to its end once begun: dropped half-way, the fare would stand without a task.
+local function keeps(j: Job): boolean
+    return j.on_phone == true and j.keeps_phone == true and not Cabs.is_bike(j.cab)
+end
+
 local function unwait(j: Job, fare: string): boolean
+    if keeps(j) then
+        if not j.phone_kept then
+            j.phone_kept = true
+            log("the fare keeps the phone in the hand")
+        end
+        return true
+    end
     j.unwait_at = U.clock
     j.unwaiting = not Fare.unwait(fare)
     return not j.unwaiting
@@ -446,21 +542,82 @@ local function in_sight(of: string, what: string): boolean
     return ok and clear == true
 end
 
+local function is_man(ped: string): boolean
+    local ok, male = call("PED::IS_PED_MALE", "h->b", ped)
+    return ok and male == true
+end
+
+local function byes_for(driver: string, fare: string): { number }
+    local byes: { number } = {}
+    local to_man = is_man(fare)
+    if to_man then
+        table.insert(byes, Voice.DRIVER_BYE_MAN)
+    end
+    if not is_man(driver) then
+        table.insert(byes, Voice.DRIVER_BYE_ANY)
+        if not to_man then
+            table.insert(byes, Voice.DRIVER_BYE_WOMAN)
+        end
+    end
+    return byes
+end
+
+local function no_tip_answer(driver: string, fare: string): number
+    local byes = byes_for(driver, fare)
+    if #byes == 0 or math.random() < MEH_SHARE then
+        return Voice.DRIVER_THANKS_MEH
+    end
+    local fresh: { number } = {}
+    for _, c in byes do
+        if c ~= last_answer then
+            table.insert(fresh, c)
+        end
+    end
+    local from = if #fresh > 0 then fresh else byes
+    last_answer = from[math.random(1, #from)]
+    return last_answer :: number
+end
+
+local function tip_answer(driver: string, fare: string, big: boolean): number
+    local plain = { Voice.DRIVER_THANKS, Voice.DRIVER_THANKS_TOO }
+    local thanks = if big then { Voice.DRIVER_THANKS_BIG } else plain
+    local byes = byes_for(driver, fare)
+    local bye_first = #byes > 0 and math.random() < BYE_SHARE
+    for _, lines in (if bye_first then { byes, thanks, plain } else { thanks, plain, byes }) do
+        local fresh: { number } = {}
+        for _, c in lines do
+            if c ~= last_answer then
+                table.insert(fresh, c)
+            end
+        end
+        if #fresh > 0 then
+            last_answer = fresh[math.random(1, #fresh)]
+            return last_answer :: number
+        end
+    end
+    return thanks[1]
+end
+
+local function back_line(fare: string?)
+    local driver = H.player_ped()
+    if driver ~= nil and fare ~= nil and is_man(driver) and math.random() < BACK_SHARE then
+        Voice.say(driver, Voice.DRIVER_BACK, 0.5, fare)
+    end
+end
+
 local function talk_gap(): number
     return TALK_GAP_MIN + math.random() * (TALK_GAP_MAX - TALK_GAP_MIN)
 end
 
--- Setting off toward the cab: the greeting, once a ride, with the cab in sight.
 local function hail(j: Job, fare: string, cab: string, d: number)
     if not j.hails or j.hailed or not in_sight(fare, cab) then
         return
     end
-    j.hailed = true
+    j.hailed, j.hailed_at = true, U.clock
     log(string.format("the fare greets the cab from %.0f m", d))
     Voice.say(fare, Voice.FARE_HAILS, 0, H.player_ped())
 end
 
--- Once put away for this cab the phone stays away; once they have seen the cab they face it.
 local function wait_on(j: Job, fare: string): string
     local how = Fare.wait(fare, j.phone_away or j.noticed)
     j.on_phone = how == Fare.ON_PHONE
@@ -471,14 +628,16 @@ local function take_fare(j: Job, ped: string, how: string)
     j.fare = ped
     call("ENTITY::SET_ENTITY_AS_MISSION_ENTITY", "h,b,b->", ped, true, true)
     call("PED::SET_BLOCKING_OF_NON_TEMPORARY_EVENTS", "h,b->", ped, true)
-    -- a passenger that panics leaves the moving car (a fare jumped out twice on the way, calm and unhurt)
+    -- A panicking passenger leaves a moving car.
     call("PED::SET_PED_CONFIG_FLAG", "h,i32,b->", ped, PCF_DISABLE_PANIC_IN_VEHICLE, true)
     call("PED::SET_PED_CONFIG_FLAG", "h,i32,b->", ped, PCF_DONT_CLOSE_VEHICLE_DOOR, false)
-    -- as the game's scripts turn gestures on for someone who speaks to the player
+    -- As the game's scripts turn gestures on for someone who speaks to the player.
     call("PED::SET_PED_CAN_PLAY_GESTURE_ANIMS", "h,b,i32->", ped, true, 2)
     j.hails = math.random() < HAIL_SHARE
+    j.phone_ride = math.random() < PHONE_SHARE
+    j.keeps_phone = math.random() < PHONE_KEEP
     befriend(ped)
-    -- a spawned ped without a task hangs where it was made, a little above the ground, until it gets one
+    -- A spawned ped without a task hangs a little above the ground until it gets one.
     call("ENTITY::PLACE_ENTITY_ON_GROUND_PROPERLY", "h,b->b", ped, false)
     local how_wait: string
     local spot = j.spot
@@ -521,25 +680,32 @@ local function draw_wish(): (Band, number)
     return band, band.lo + math.random() * (band.hi - band.lo)
 end
 
--- The next ride, planned whole: a pickup around `from`, then its destination from the pickup, so the offer can name
--- where the ride goes and how long it is. Far from the player the road nodes may not be loaded: one start at the
--- pickup itself then.
+-- Far from the player the road nodes may not be loaded: one start at the pickup itself then.
 local function plan_ride(from: Point): Plan
     math.randomseed(math.floor(U.clock * 1000 + from.x * 7 + from.y * 13) + Pick.session * 7919)
     local band, wish = draw_wish()
-    -- a pickup at a house needs someone to copy an outfit from: without a donor held, only places with people
     return { pick = Pick.pickup_choice(from, Donor.get() ~= nil), dest = nil, wide = false, wish = wish,
         lo = band.lo, hi = band.hi, done = false }
 end
 
--- Where routes are planned from with the cab at a stop: from a lot or a lane none plans, its gate does.
+-- From a lot or a lane no route plans; its gate does.
 local function start_from(at: Point, stop: Place): Point
     local there = distance(at, stop) < BOARD_RANGE
     return { x = at.x, y = at.y, z = at.z, gate = if there then stop.gate else nil,
         gate_m = if there then stop.gate_m else nil } :: any
 end
 
--- No destination with a route from the pickup: once more at any distance, then the plan has none.
+local function ride_over_way(p: Plan, way: number?)
+    if p.floor ~= nil or way == nil or way <= p.lo then
+        return
+    end
+    p.lo = math.min(way, Pick.RIDE_MAX * 0.8)
+    p.floor = p.lo
+    p.hi = math.max(p.hi, p.lo * 1.4)
+    p.wish = math.max(p.wish, p.lo + math.random() * (p.hi - p.lo))
+    log(string.format("%.1f km to the pickup: the ride at least as long, wish %.1f km", way / 1000, p.wish / 1000))
+end
+
 local function plan_tick(p: Plan, dt: number)
     if p.done then
         return
@@ -558,8 +724,9 @@ local function plan_tick(p: Plan, dt: number)
     local d = p.dest
     if d == nil then
         local q = pickup :: Place
+        ride_over_way(p, p.pick.length)
         local c = Pick.destination_choice(start_from(q, q), p.wish, q,
-            if p.wide then p.wish * 0.8 else p.lo, if p.wide then p.wish * 1.2 else p.hi, p.wide)
+            if p.wide then math.max(p.wish * 0.8, p.floor or 0) else p.lo, if p.wide then p.wish * 1.2 else p.hi, p.wide, p.floor)
         p.dest = c
         log(string.format("ride wish %.1f km, destination planned from the pickup %s (%d starts, first %.0f m off)%s",
             p.wish / 1000, q.name, #c.starts, distance(c.starts[1], q), if p.wide then ", wider" else ""))
@@ -620,14 +787,12 @@ local function begin_pickup(sh: Shift, from: Point)
     sh.choosing = plan_ride(from)
 end
 
--- The cab's place as a start: still at the stop of its last ride, that stop's gate (12-17: at the end of a track every
--- route planned from the cab itself came back empty, "no start plans a route").
+-- At a stop the cab plans from that stop's gate: from the end of a track every route comes back empty.
 local function from_cab(sh: Shift, here: Point): Point
     return if sh.stop ~= nil then start_from(here, sh.stop :: Place) else here
 end
 
--- A ride offered: the pickup with its route from the cab and the destination with the ride's route on the line (no route
--- on the map: it would run from the cab, not the pickup). The next ride is planned meanwhile.
+-- No route on the map: it would run from the cab, not from the pickup.
 local function offer(sh: Shift, p: Plan)
     local here = position(sh.cab)
     local pickup, dest, length = planned(p)
@@ -663,7 +828,6 @@ local function offer_tick(sh: Shift, dt: number)
         start_ride(sh.cab, p)
         return
     end
-    -- a run of rides in a row takes every offer (user 12-15)
     if sh.streak > 0 then
         log(string.format("the run of %d rides in a row ends", sh.streak))
         sh.streak = 0
@@ -674,7 +838,6 @@ local function offer_tick(sh: Shift, dt: number)
         sh.ready = alt
         return
     end
-    -- the next one is still being planned (or found none): it goes on as the shift's own choice
     sh.choosing = if alt ~= nil and not alt.done then alt else nil
     sh.next_at = U.clock
 end
@@ -694,8 +857,6 @@ local function choose_pickup(sh: Shift, dt: number)
     end
     sh.choosing = nil
     if planned(p) == nil then
-        -- no drop point within 5 km, no start around the cab plans a route, or no destination from the pickup:
-        -- again from wherever the cab is next
         sh.next_at = U.clock + NEXT_DELAY
         return
     end
@@ -713,14 +874,11 @@ local function start_shift()
         return
     end
     shift = { cab = cab, streak = 0, next_at = U.clock + FIRST_FARE_DELAY }
-    -- 6 s of title dragged (user 12-18)
     hud(6, Text.TITLE, 4)
     Line.hold(4.5)
     log("shift started")
 end
 
--- The cab is lost to the world or a wreck: the shift ends and the driver is signed out. A shift is one cab's (user
--- 12-18): left ready, the driver was asked into a driver's seat and the next car began a new shift by itself.
 local function cab_lost(cab: string): boolean
     local why = nil
     if not exists(cab) then
@@ -732,7 +890,7 @@ local function cab_lost(cab: string): boolean
     if why == nil then
         return false
     end
-    -- read once a tick by ober_driver, not while the game is paused: said once
+    -- Not read while paused: said once.
     if dismissed == nil then
         log("cab " .. (why :: string) .. ": shift ends")
         dismissed = "the cab is " .. (why :: string)
@@ -740,8 +898,6 @@ local function cab_lost(cab: string): boolean
     return true
 end
 
--- Between rides: the next fare while the player is in the cab (a wanted level does not matter: the fare knows nothing
--- of it).
 local function shift_tick(dt: number)
     local sh = shift
     if sh == nil or job ~= nil or cab_lost(sh.cab) then
@@ -763,7 +919,29 @@ local function shift_tick(dt: number)
     end
     if not Seat.inside then
         Line.off("search")
+        sh.away = true
         return
+    end
+    if sh.away then
+        if not Seat.sits then
+            return
+        end
+        sh.away = nil
+        if sh.next_at ~= nil then
+            sh.next_at = math.max(sh.next_at :: number, U.clock + next_more())
+        end
+    end
+    if sh.parting ~= nil then
+        if Voice.busy() then
+            return
+        end
+        local more = next_more()
+        log(string.format("the stop's goodbye is over %.1f s after the ride: the next ride %.1f s on at the earliest",
+            U.clock - (sh.parting :: number), more))
+        sh.parting = nil
+        if sh.next_at ~= nil then
+            sh.next_at = math.max(sh.next_at :: number, U.clock + more)
+        end
     end
     if sh.searching ~= nil then
         sh.searching += dt
@@ -781,8 +959,7 @@ local function shift_tick(dt: number)
     end
 end
 
--- A spawned fare faces the street: from where they appear (or from the door, when that is the kerb stop itself)
--- toward the kerb stop. A heading of 0 (north) left many facing a house wall or the door.
+-- Turned toward the kerb stop: with heading 0 many face a wall.
 local function street_heading(j: Job, at: Point): number
     local p = j.pickup
     local from = at
@@ -796,8 +973,6 @@ local function street_heading(j: Job, at: Point): number
     return math.deg(math.atan2(-dx, dy)) % 360
 end
 
--- Near the pickup: spawn a fare at the spot with the model of a passer-by nearby, whose outfit it then copies (the people
--- there are never the fare themselves). True when a spawn was queued.
 local function make_fare(j: Job): boolean
     local spot = j.spot :: Point
     local t0 = vise.time.clock()
@@ -846,7 +1021,6 @@ local function make_fare(j: Job): boolean
         local okc, queued = call("VISE::_CREATE_PED", "u64,v3,f32->i32", model, born.x, born.y, born.z,
             street_heading(j, born))
         local t3 = vise.time.clock()
-        -- a frame of 17 to 27 ms came with every fare (12-18): which part of it
         if t3 - t0 > 0.004 then
             log(string.format("making the fare took %.1f ms: whose clothes %.1f, where to appear %.1f, who is there %.1f, VISE's create %.1f",
                 (t3 - t0) * 1000, (ta - t0) * 1000, (t1 - ta) * 1000, (t2 - t1) * 1000, (t3 - t2) * 1000))
@@ -873,23 +1047,20 @@ end
 
 local REBOARD_RANGE = 60
 
--- The free seats on the fare's side of the cab first (right of the forward vector: seat 2), and that side.
+-- Right of the forward vector: seat 2.
 local function rear_seats(cab: string, fare: string): ({ number }, string)
     local side = Board.side_of(cab, fare)
     return Cabs.free_seats(cab, if side == "left" then SEAT_LEFT else SEAT_RIGHT), side or "unknown side"
 end
 
--- A fare who stops short of the car cannot reach that seat (the car may lack it): the next one after this long.
+-- A fare who stops short cannot reach that seat (the car may lack it).
 local STUCK_SECONDS, STUCK_RANGE = 4, 2.5
--- At the car this long and still not sitting: that seat has no way in from there (a van's rear bench).
+-- At the car and not sitting: no way in from there (a van's rear bench).
 local BESIDE_SECONDS = 5
--- In the vehicle and holding a seat this long without the game ever calling it sitting (seen on a bike): seated.
+-- On some bikes the game never reports sitting.
 local ON_SEAT_SECONDS = 2
--- Nearer than this they walk round the cab, from farther off up to it first; so many walks may fail (caught on the way,
--- no end of the cab free) before they wait for the cab to move.
 local ROUND_RANGE, ROUND_TRIES = 8, 2
 
--- A seat on the other side of the cab: the fare walks there first (ober_board). False when there is no way.
 local function walk_round(j: Job, fare: string, cab: string, seat: number, side: string): boolean
     local at, fp = position(cab), position(fare)
     j.seat = seat
@@ -929,7 +1100,7 @@ local function enter(j: Job, fare: string, cab: string, seat: number?)
     j.beside = 0
     j.on_seat = 0
     j.timer = 0
-    -- a bike has no doors: the fare mounts from their own side
+    -- A bike has no doors: the fare mounts from their own side.
     local wants = if Cabs.is_bike(cab) then nil else Cabs.side_of_seat(cab, s)
     local side, clear = Board.side_of(cab, fare)
     if wants ~= nil and side ~= nil and (side ~= wants or not clear) then
@@ -941,13 +1112,14 @@ local function enter(j: Job, fare: string, cab: string, seat: number?)
     end
     j.side = side
     j.seat = seat
-    Fare.unwait(fare)
+    if not j.phone_kept then
+        Fare.unwait(fare)
+    end
     call("TASK::TASK_ENTER_VEHICLE", "h,h,i32,i32,f32,i32->", fare, cab, 30000, seat, 1.0, 0)
     Cabs.entering(cab, s)
     log(string.format("enter task, seat %d (%d more to try)", s, #seats))
 end
 
--- The cab moved on before the fare was in: they wait again, back at the spot when they left it.
 local function waits_again(j: Job, fare: string, fp: Point, why: string)
     j.phase = "wait"
     j.around, j.approach, j.approached, j.round, j.no_way, j.still = nil, false, nil, nil, nil, 0
@@ -965,7 +1137,6 @@ local function waits_again(j: Job, fare: string, fp: Point, why: string)
     end
 end
 
--- Why a fare is not in their seat (for the log).
 local function fare_state(fare: string, cab: string): string
     local function b(name: string, sig: string, ...: any): string
         local ok, v = call(name, sig, ...)
@@ -996,8 +1167,7 @@ local function fare_state(fare: string, cab: string): string
         if fp then fp.y else 0, if fp then fp.z else 0)
 end
 
--- Some places (the garage door at MOSES) give every passenger of the player's car TASK_LEAVE_ANY_VEHICLE (script task
--- 53) as the door opens; a fare on a ride cancels it at once and stays seated.
+-- Garage doors give every passenger of the player's car this task (53): a riding fare cancels it.
 local TASK_LEAVE_ANY_VEHICLE = 53
 local function keep_seated(fare: string)
     local ok, st = call("TASK::GET_SCRIPT_TASK_STATUS", "h,i32->i32", fare, TASK_LEAVE_ANY_VEHICLE)
@@ -1007,7 +1177,6 @@ local function keep_seated(fare: string)
     end
 end
 
--- Where the ride goes now, on the line; on foot it waits for the driver to be back (M.back).
 local function leg_line(j: Job)
     if not Seat.inside then
         return
@@ -1042,8 +1211,7 @@ local function step(j: Job, dt: number)
             end_job(Text.get(Text.TRIP_CANCELED), true)
             return
         end
-        -- Dragged out of the cab (user 12-18: no fare gets in again after that; one did, 16 s later). The game's bit
-        -- holds while they are pulled.
+        -- The bit holds while they are pulled; a dragged-out fare never gets in again.
         local okj, pulled = call("PED::IS_PED_BEING_JACKED", "h->b", fare)
         if okj and pulled == true then
             local okw, who = call("PED::GET_PEDS_JACKER", "h->h", fare)
@@ -1051,7 +1219,6 @@ local function step(j: Job, dt: number)
             log(string.format("the fare is dragged out of the cab by %s (%s): the ride is over", if by_driver then "the driver"
                 else "someone else", j.phase))
             if by_driver then
-                -- the fare may be gone with the cab in a moment, and it costs the driver the shift at least (user 12-18)
                 end_job(nil, true, true, true)
                 dismissed = "the fare was dragged out of the cab"
             else
@@ -1059,8 +1226,6 @@ local function step(j: Job, dt: number)
             end
             return
         end
-        -- danger near a fare waiting or walking to the cab (user 12-15): they flee as the people around do, the ride
-        -- is off
         if j.phase == "wait" or j.phase == "board" then
             j.danger_t = (j.danger_t or 0) + dt
             if (j.danger_t :: number) >= Fare.DANGER_EVERY then
@@ -1154,13 +1319,12 @@ local function step(j: Job, dt: number)
         end
         local d = distance(at, fp)
         local v = speed(cab)
-        -- the stop stays the target until the fare can be made out: the route no longer jumps at the last corner
+        -- The stop stays the target until the fare is in sight: the route does not jump at the last corner.
         if not j.shown and d < SHOW_FARE then
             j.shown = true
             Marks.target(Marks.STYLE_FARE, fp, fare, Marks.NAME_FARE)
         end
-        -- the cab comes: the phone goes away now, not only when the cab stands there (user 12-17)
-        if j.on_phone and in_cab and d < PHONE_AWAY and not j.porch and unwait(j, fare) then
+        if j.on_phone and not keeps(j) and in_cab and d < PHONE_AWAY and not j.porch and unwait(j, fare) then
             j.phone_away = true
             j.noticed = true
             log(string.format("the cab is near (%.0f m): the phone is away, %s", d, wait_on(j, fare)))
@@ -1180,7 +1344,7 @@ local function step(j: Job, dt: number)
                 log(string.format("the cab is near: the fare walks out from the door, %.0f m", distance(fp, j.spot :: Point)))
             end
         end
-        -- after a crash the cab rolls on without its driver: the fare waits until the player is back in
+        -- After a crash the cab rolls on without its driver: the fare waits for the player.
         if j.meeting ~= nil then
             if not in_cab or v > MEET_GIVE_UP or d > BOARD_RANGE * 1.5 then
                 j.meeting = nil
@@ -1199,7 +1363,6 @@ local function step(j: Job, dt: number)
             end
         elseif in_cab and not j.walking and d < MEET_RANGE and v >= STOPPED and v < MEET_SPEED
             and unwait(j, fare) then
-            -- the cab slows down beside them: they walk toward it while it rolls to a stop
             if Walk.start(fare, at, 3) then
                 j.porch = false
                 j.meeting = at
@@ -1218,7 +1381,7 @@ local function step(j: Job, dt: number)
             j.side = side
             log(string.format("fare on the %s, %.0f m away, seats %s", side, d, table.concat(seats, ",")))
             if j.walking or j.meeting ~= nil then
-                -- the walk task outlives the enter task: once seated the fare got out again to finish the walk
+                -- The walk outlives the enter task: seated, the fare would get out to finish it.
                 j.walking = false
                 j.meeting = nil
                 Walk.forget(fare)
@@ -1227,7 +1390,6 @@ local function step(j: Job, dt: number)
             j.stood_at = at
             enter(j, fare, cab)
             hail(j, fare, cab, d)
-            -- the way there is done, who they are stays on the map until they sit (user 12-16)
             Marks.end_route()
             j.phase = "board"
         elseif j.unwaiting and j.unwait_at ~= U.clock and Fare.unwait(fare) then
@@ -1270,26 +1432,40 @@ local function step(j: Job, dt: number)
                 j.held_at or j.timer))
             Spot.release()
             if j.dest == nil then
-                -- either may say hello first, the other right after; a fare who greeted from the kerb says it again
-                -- on the seat (user 12-18: with only the driver's hello there one was missing)
                 local driver = H.player_ped()
+                local greeting = Voice.DRIVER_GREETS[math.random(1, #Voice.DRIVER_GREETS)]
                 local driver_first = math.random() < 0.5
-                local gap = talk_gap()
-                Voice.say(driver, Voice.DRIVER_GREETS[math.random(1, #Voice.DRIVER_GREETS)], if driver_first then 0 else gap,
-                    fare)
-                Voice.say(fare, Voice.FARE_GREET, if driver_first then gap else 0, driver)
+                if driver == nil or math.random() >= HELLO_TALK then
+                    local gap = talk_gap()
+                    Voice.say(driver, greeting, if driver_first then 0 else gap, fare)
+                    Voice.say(fare, Voice.FARE_GREET, if driver_first then gap else 0, driver)
+                else
+                    local hello: Turn = { who = "driver", ped = driver, context = greeting, to = fare, gap = talk_gap() }
+                    local old: Turn = { who = "fare", ped = fare, context = Voice.FARE_GREET, to = driver }
+                    local turns: { Turn } = {
+                        { who = "fare", ped = fare, context = Voice.FARE_ASKS, to = driver, gap = talk_gap(),
+                            or_else = if driver_first then { old } else { old, hello } },
+                        { who = "driver", ped = driver, context = Voice.DRIVER_ANSWERS, to = fare,
+                            after = if j.hailed_at ~= nil then j.hailed_at + HAIL_MEMORY else nil },
+                        { who = "fare", ped = fare, context = Voice.FARE_AGREES, to = driver },
+                    }
+                    if driver_first then
+                        table.insert(turns, 1, hello)
+                    end
+                    Voice.talk("hello", turns)
+                end
+                log(string.format("the fare is %s, model %s", Mind.who(fare), tostring(j.model)))
             else
-                Voice.say(H.player_ped(), Voice.DRIVER_BACK, 0.5)
+                back_line(fare)
             end
             Cabs.seated(cab)
-            -- No ragdoll while riding: a crash would throw the fare out of the car. On a bike a fall belongs to it.
+            -- No ragdoll while riding: a crash would throw the fare out. On a bike a fall belongs to it.
             if not Cabs.is_bike(cab) then
                 call("PED::SET_PED_CAN_RAGDOLL", "h,b->", fare, false)
             end
             j.seated_at = U.clock
             j.doors_at = U.clock + 1.5
             if j.dest ~= nil then
-                -- back in after getting out on the way: same destination
                 local back = j.dest :: Place
                 j.phase = "ride"
                 j.timer = 0
@@ -1302,7 +1478,6 @@ local function step(j: Job, dt: number)
             end
             local c = j.choice
             if c ~= nil and c.done and c.length == nil then
-                -- no checked route from the pickup: once more from where the fare got in
                 log("destination planned ahead has no checked route: planned again from here")
                 c = nil
                 j.dest_marked = false
@@ -1383,8 +1558,7 @@ local function step(j: Job, dt: number)
                 j.stuck += dt
             end
             if j.stuck > STUCK_SECONDS and d < 15 and not j.approached then
-                -- the enter task found no way from there: a walk to the seat's side of the cab first, the same seat
-                -- after it (switching seats sent the fare to the other side and back)
+                -- The same seat after the walk: a switched seat sends the fare to the other side and back.
                 j.approached = true
                 local at_side = if Cabs.is_bike(cab) then j.side else Cabs.side_of_seat(cab, j.seat :: number) or j.side
                 local side = if at_side ~= nil then Board.beside(cab, at_side :: string) else nil
@@ -1402,7 +1576,7 @@ local function step(j: Job, dt: number)
                 enter(j, fare, cab)
                 return
             end
-            -- getting in (door open, climbing in) is not standing beside the cab
+            -- Getting in (door open, climbing in) is not standing beside the cab.
             local oke, entering = call("PED::IS_PED_IN_VEHICLE", "h,h,b,b,b->b", fare, cab, true, false, false)
             local door_open = false
             for _, door in PASSENGER_DOORS do
@@ -1444,7 +1618,6 @@ local function step(j: Job, dt: number)
         end
         j.choice = nil
         if c.result == nil then
-            -- the fare stays: searched again, wider, from where the cab is then (another start, other candidates)
             local n = (j.dest_tries or 0) + 1
             j.dest_tries = n
             j.dest_retry_at = U.clock + (if n == 1 then 0 else DEST_RETRY_WAIT)
@@ -1455,6 +1628,7 @@ local function step(j: Job, dt: number)
         j.dest = dest
         j.route_m = c.length or distance(at, dest)
         Pay.start(cab, j.route_m :: number)
+        ride_begins(j)
         if not j.dest_marked then
             Pick.mark(dest)
         end
@@ -1481,7 +1655,28 @@ local function step(j: Job, dt: number)
         local fare = j.fare :: string
         local dest = j.dest :: Place
         keep_seated(fare)
+        if Seat.inside == (j.loose == true) then
+            j.loose, j.loose_at = not Seat.inside, U.clock
+            call("PED::SET_BLOCKING_OF_NON_TEMPORARY_EVENTS", "h,b->", fare, not j.loose)
+            log(if j.loose then "the driver is out of the cab: the fare's events are free" else "the driver is back in the cab: the fare's events are blocked again")
+        end
+        if speed(cab) >= STOPPED then
+            j.rolled, j.stood, j.stand_warned = (j.rolled or 0) + dt, 0, nil
+        else
+            j.stood = (j.stood or 0) + dt
+        end
+        phone_tick(j, fare, dt, distance(at, dest))
         Pay.tick(dt)
+        local stood = j.stood or 0
+        if stood >= STAND_LIMIT and distance(at, dest) >= ARRIVE_RANGE then
+            log(string.format("the cab stood %.0f s with the fare aboard: the fare leaves", stood))
+            end_job(Text.get(Text.TRIP_CANCELED), true, nil, nil, true)
+            return
+        elseif stood >= STAND_WARN and not j.stand_warned then
+            j.stand_warned = true
+            log(string.format("the cab stands %.0f s with the fare aboard: the line says where to again", stood))
+            leg_line(j)
+        end
         local sh = shift
         if sh ~= nil and sh.choosing ~= nil then
             plan_tick(sh.choosing :: Plan, dt)
@@ -1490,7 +1685,7 @@ local function step(j: Job, dt: number)
             j.doors_at = nil
             Fare.shut_doors(cab)
         end
-        -- The check reads false for single frames during a ride (a bump), so only a lasting "not seated" counts.
+        -- The check reads false for single frames (a bump): only a lasting "not seated" counts.
         local oks, seated = call("PED::IS_PED_SITTING_IN_VEHICLE", "h,h->b", fare, cab)
         if oks and not seated then
             if j.unseated == 0 then
@@ -1502,15 +1697,24 @@ local function step(j: Job, dt: number)
                 local _, fleeing = call("PED::IS_PED_FLEEING", "h->b", fare)
                 local _, fighting = call("PED::IS_PED_IN_COMBAT", "h,h->b", fare, H.player_ped() or fare)
                 local fp = position(fare)
-                if fleeing or fighting or fp == nil or distance(at, fp) > REBOARD_RANGE then
+                local freed = j.loose == true or (j.loose_at ~= nil and U.clock - (j.loose_at :: number) < LOOSE_MEMORY)
+                if fleeing or fighting or freed then
+                    local me = H.player_ped()
+                    local mp = if me ~= nil then position(me) else nil
+                    log(string.format("the fare left the cab by themselves (fleeing %s, fighting %s, their events free %s, the driver %s m from the cab): the game's from here",
+                        tostring(fleeing), tostring(fighting), tostring(freed), if mp ~= nil then string.format("%.0f", distance(at, mp)) else "?"))
+                    end_job(Text.get(Text.TRIP_CANCELED), true, true, nil, nil, true)
+                    return
+                end
+                if fp == nil or distance(at, fp) > REBOARD_RANGE then
                     log(string.format("no boarding again: fleeing %s, fighting %s, %s m away", tostring(fleeing),
                         tostring(fighting), if fp ~= nil then string.format("%.0f", distance(at, fp)) else "?"))
                     end_job(Text.get(Text.TRIP_CANCELED), true)
                     return
                 end
-                -- Calm and near: wait for the cab to stop beside them, then they get in again.
                 j.phase = "wait"
                 j.unseated = 0
+                j.stood = 0
                 Marks.target(Marks.STYLE_FARE, fp :: Point, fare, Marks.NAME_FARE)
                 return
             end
@@ -1529,14 +1733,21 @@ local function step(j: Job, dt: number)
         if distance(at, dest) < ARRIVE_RANGE and speed(cab) < STOPPED then
             local route_m = j.route_m or distance(j.pickup, dest)
             local fare_price, tip = Pay.finish(cab, route_m)
+            local rolled = j.rolled or 0
+            if rolled >= 10 then
+                pace_m += route_m
+                pace_s += rolled
+                log(string.format("pace: %.1f km in %.0f s of driving, %.1f m/s; the session's %.1f m/s", route_m / 1000, rolled,
+                    route_m / rolled, pace()))
+            end
             local driver = H.player_ped()
-            -- Nothing from the seat (user 12-18: a thanks there and a goodbye outside were one too many). The driver
-            -- speaks the moment the fare is out of the cab; only then is the fare free to answer and, now and then,
-            -- to raise a hand. Their one line: the grudging thanks with no tip, else thanks or goodbye.
-            Voice.say(driver, if tip <= 0 then Voice.DRIVER_THANKS_MEH
-                elseif tip >= fare_price * BIG_TIP then Voice.DRIVER_THANKS_BIG else Voice.DRIVER_THANKS, 0, fare, nil, fare)
-            Voice.say(fare, if tip <= 0 then Voice.FARE_THANKS_MEH
-                elseif math.random() < 0.5 then Voice.FARE_THANKS else Voice.FARE_BYE, talk_gap(), driver, true, fare)
+            local turns: { Turn } = { { who = "fare", ped = fare, context = Voice.FARE_BYE, to = driver, hand = true, out = fare } }
+            local thanks = if driver == nil then nil elseif tip <= 0 then no_tip_answer(driver, fare)
+                else tip_answer(driver, fare, tip >= fare_price * BIG_TIP)
+            if driver ~= nil and thanks ~= nil then
+                table.insert(turns, { who = "driver", ped = driver, context = thanks, to = fare, gap = BYE_GAP })
+            end
+            Voice.talk("goodbye", turns)
             Stats.add(route_m, fare_price + tip, Text.area_label(dest))
             local _, in_cash = Pay.credit(fare_price + tip)
             local yard = dest.yard
@@ -1546,7 +1757,6 @@ local function step(j: Job, dt: number)
             Line.note(Text.get(Text.TRIP_COMPLETE))
             survey_doors("drop-off", dest)
             j.home_after = own_house(dest)
-            -- a house without a door: its fare goes to a spot on the lot or behind the house
             if dest.home and dest.door == nil then
                 j.yard_after = dest.yard
                 log(if dest.yard ~= nil then string.format("no door at this house: %d spots on the lot, back %.1f %.1f",
@@ -1585,8 +1795,6 @@ local function step(j: Job, dt: number)
     end
 end
 
--- The state the app and the ready logic read.
--- What the ride is at, for the log.
 function M.doing(): string
     return if job ~= nil then "ride: " .. (job :: Job).phase elseif shift ~= nil then "between rides" else "no shift"
 end
@@ -1599,7 +1807,6 @@ function M.busy(): boolean
     return shift ~= nil or job ~= nil
 end
 
--- A fare sits in the cab on the way (the driver greets them again after a stop).
 function M.fare_aboard(): boolean
     local j = job
     return j ~= nil and j.fare ~= nil and (j.phase == "ride" or j.phase == "choose_dest")
@@ -1609,25 +1816,20 @@ function M.on_ride(): boolean
     return job ~= nil
 end
 
--- The shift's own car.
 function M.cab(): string?
     return if shift ~= nil then (shift :: Shift).cab else nil
 end
 
--- How long and how far from the cab the driver may be.
 function M.patience(): (number, number)
-    local share = if M.fare_aboard() then 0.5 else 1
-    return WAITS_SECONDS * share, WAITS_METRES * share
+    return WAITS_SECONDS * (if M.fare_aboard() then 0.5 else 1), WAITS_METRES
 end
 
 M.WAITS_METRES = WAITS_METRES
 
--- The driver was away too long: this ride is off, the shift goes on.
 function M.lose_ride()
     end_job(Text.get(Text.TRIP_CANCELED), true)
 end
 
--- The driver is back in the cab: the line says again where to; the fare hears them.
 function M.back()
     local j = job
     if j == nil then
@@ -1635,7 +1837,7 @@ function M.back()
     end
     leg_line(j)
     if M.fare_aboard() then
-        Voice.say(H.player_ped(), Voice.DRIVER_BACK, 0.5)
+        back_line(j.fare)
     end
 end
 
@@ -1647,7 +1849,6 @@ M.at_wheel = at_wheel
 M.start_shift = start_shift
 M.stop_shift = stop_shift
 
--- Why the driver is to be signed out, once.
 function M.dismissal(): string?
     local why = dismissed
     dismissed = nil
@@ -1655,7 +1856,6 @@ function M.dismissal(): string?
 end
 M.offline_text = offline_text
 
--- Between rides: the next pickup; and the outfit donor held on the way.
 function M.shift_tick(dt: number)
     U.real_tick()
     shift_tick(dt)

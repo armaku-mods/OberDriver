@@ -1,7 +1,5 @@
 --!strict
--- Ober's app inside the phone (ober_phone draws into the phone's own display): black, the logo and the slogan first, then
--- the status, the day's earnings, the totals as cards and one button that starts or ends the shift. The borrowed
--- Settings screen stays underneath for the phone's buttons.
+-- Ober's app drawn into the phone; the borrowed Settings screen stays underneath for the phone's buttons.
 
 local H = require("vise_helpers")
 local Text = require("ober_text")
@@ -14,22 +12,19 @@ local M = {}
 
 local SPLASH, FADE = 1.5, 0.25
 
--- The phone's display takes these as linear light and shows them far brighter: 1 as about 13, 3 as 28, 100 as 168.
+-- The phone's display takes these as linear light and shows them far brighter.
 local BG = { 1, 1, 1 }
 local CARD = { 3, 3, 3 }
 local PILL = { 5, 6, 5 }
 local WHITE = { 225, 225, 225 }
 local INK = { 1, 1, 1 }
 local GREY = { 120, 120, 120 }
+local OFF, OFF_INK = { 8, 8, 8 }, { 38, 38, 38 }
 local GREEN = { 50, 205, 60 }
 local RED = { 225, 38, 32 }
 local STREETS = { 4, 4, 4 }
--- The game's photos darkened, so that they look as they do elsewhere and leave the words to be read.
 local PHOTO = { 70, 70, 70 }
 
--- What stands before a caption: a picture of the game's (its key, the part of it that is drawn on), and a drawing of our
--- own where VISE cannot give single pictures. Grey like the captions: in colour they drew the eye from the figures (user
--- 12-18); colour is left to the area's photo and lettering and to the status dot.
 type Icon = { key: string, box: { number }, own: string }
 local ICONS: { [string]: Icon } = {
     jobs = { key = "0x45EFAC564657A2B2", box = { 0.094, 0.094, 0.906, 0.906 }, own = "case" }, -- vise-validate: ignore
@@ -39,7 +34,6 @@ local ICONS: { [string]: Icon } = {
     place = { key = "0xC91C9C8D7A02DCB5", box = { 0.094, 0.000, 0.891, 1.000 }, own = "pin" }, -- vise-validate: ignore
 }
 
--- An icon, its drawing `size` high or wide around cx, cy.
 local function icon(what: string, cx: number, cy: number, size: number, a: number)
     local i = ICONS[what]
     local b = i.box
@@ -50,18 +44,18 @@ local function icon(what: string, cx: number, cy: number, size: number, a: numbe
     end
 end
 
-type View = { open: boolean, opened_at: number, online: boolean }
-local view: View = { open = false, opened_at = 0, online = false }
+type View = { open: boolean, opened_at: number, online: boolean, blocked: boolean }
+local view: View = { open = false, opened_at = 0, online = false, blocked = false }
 
 function M.available(): boolean
     return Phone.ready()
 end
 
-function M.show(open: boolean, online: boolean)
+function M.show(open: boolean, online: boolean, blocked: boolean?)
     if open and not view.open then
         view.opened_at = U.clock
     end
-    view.open, view.online = open, online
+    view.open, view.online, view.blocked = open, online, blocked == true and not online
 end
 
 -- The phone's own line with the clock shows on its home screen only: the surface is ours from edge to edge.
@@ -70,7 +64,6 @@ local LEFT, RIGHT, BOTTOM = 40, 650, 1160
 -- Of the brand, so in English everywhere.
 local SLOGAN = "Get off anywhere."
 
--- The captions of the cards share one size: what the longest of them can have on its line.
 local ICON, GAP, PAD, CAPTION = 38, 12, 26, 22
 local function caption_size(captions: { string }, room: number): number
     local size = CAPTION
@@ -88,8 +81,6 @@ local function card(x: number, y: number, w: number, h: number, what: string, wo
     Phone.line(x + PAD, y + h * 0.69, value, "bold", Phone.fit(value, "bold", 50, w - 2 * PAD), WHITE, a)
 end
 
--- The card of the area most visited: its photo on the right, fading into the card, its name (or the game's lettering
--- for it) over it.
 local function area_card(x: number, y: number, w: number, h: number, words: string, size: number, name: string, pic: any,
     a: number)
     Phone.round_rect(x, y, w, h, 28, CARD, a)
@@ -115,7 +106,6 @@ local function area_card(x: number, y: number, w: number, h: number, words: stri
     Phone.line(x + PAD, y + h * 0.69, name, "semibold", Phone.fit(name, "semibold", 37, w - 2 * PAD), WHITE, a)
 end
 
--- The first second: the icon's word and arrow.
 local function splash(a: number)
     local mid, cy = Phone.W / 2, 500
     Phone.drawing("word", mid - 160, cy - 65, 320, 130, WHITE, a)
@@ -132,12 +122,10 @@ local function app(a: number)
         Phone.drawing("car", CAR_X - 28, CAR_Y - 30, 56, 56, { 190, 190, 190 }, a)
     end
 
-    -- the app's arrow and name
     local head = 76
     Phone.drawing("mark", LEFT - 7, head - 28, 56, 56, WHITE, a)
     local named = LEFT + 60 + Phone.line(LEFT + 60, head, Text.TITLE, "semibold", 41, WHITE, a)
 
-    -- status pill
     local status = Text.get(if view.online then Text.AVAILABLE else Text.SIGNED_OUT)
     local size = Phone.fit(status, "medium", 23, RIGHT - named - 24 - 66)
     local pw, ph = Phone.width(status, "medium", size) + 66, 54
@@ -146,7 +134,6 @@ local function app(a: number)
     Phone.circle(px + 28, head, 9.5, if view.online then GREEN else RED, a)
     Phone.line(px + 47, head, status, "medium", size, WHITE, a)
 
-    -- today
     local rides, money = Stats.today()
     Phone.line(LEFT, 176, Text.get(Text.TODAY), "semibold", 36, WHITE, a)
     local sum = Text.money(money)
@@ -157,7 +144,6 @@ local function app(a: number)
     local line = string.format("%s: %d", jobs, rides)
     Phone.line(tx, 360, line, "regular", Phone.fit(line, "regular", 26, RIGHT - tx), GREY, a)
 
-    -- totals
     local s = Stats.now
     local gap = 20
     local cw, ch = (RIGHT - LEFT - gap) / 2, 166
@@ -171,20 +157,20 @@ local function app(a: number)
     card(LEFT + cw + gap, gy + ch + gap, cw, ch, "streak", streak, cs, tostring(s.best), a)
     local top_area = Stats.top_area()
     local area = if top_area ~= 0 then Text.words_of(top_area) else nil
-    -- French and Italian names carry their form with "to" behind a bar
+    -- French and Italian names carry their form with "to" behind a bar.
     area_card(LEFT, gy + 2 * (ch + gap), RIGHT - LEFT, 184, Text.get(Text.MOST_VISITED), cs,
         if area ~= nil then string.match(area, "^(.-)%s*|") or area else "-", Pics.areas[top_area], a)
 
-    -- the one button
     local bh = 112
     local by = BOTTOM - bh
     local label = if view.online then Text.get(Text.QUIT) else Text.start()
-    Phone.round_rect(LEFT, by, RIGHT - LEFT, bh, bh / 2, WHITE, a)
+    local fill, ink = if view.blocked then OFF else WHITE, if view.blocked then OFF_INK else INK
+    Phone.round_rect(LEFT, by, RIGHT - LEFT, bh, bh / 2, fill, a)
     local bs = Phone.fit(label, "bold", 44, RIGHT - LEFT - 160)
     local whole = 34 + 18 + Phone.width(label, "bold", bs)
     local bx = Phone.W / 2 - whole / 2
-    Phone.drawing(if view.online then "stop" else "play", bx - 3, by + bh / 2 - 20, 40, 40, INK, a)
-    Phone.line(bx + 34 + 18, by + bh / 2, label, "bold", bs, INK, a)
+    Phone.drawing(if view.online then "stop" else "play", bx - 3, by + bh / 2 - 20, 40, 40, ink, a)
+    Phone.line(bx + 34 + 18, by + bh / 2, label, "bold", bs, ink, a)
 end
 
 -- Asked for while the logo shows, the game's pictures are there when it goes.
@@ -211,8 +197,8 @@ local function paint()
     end
 end
 
--- The phone's navigation while our screen is open: its one button needs none, and the Settings rows underneath
--- clicked audibly as the focus moved over them (user 12-15). Every frame, for that frame.
+-- The Settings rows underneath click audibly as the focus moves: the navigation is off every frame while our
+-- screen is open.
 local NAV_NAMES = { "INPUT_FRONTEND_NAV_UP", "INPUT_FRONTEND_NAV_DOWN", "INPUT_FRONTEND_NAV_LEFT",
     "INPUT_FRONTEND_NAV_RIGHT", "INPUT_FRONTEND_UP", "INPUT_FRONTEND_DOWN", "INPUT_FRONTEND_LEFT",
     "INPUT_FRONTEND_RIGHT",
@@ -230,7 +216,6 @@ local function hold_navigation()
     end
 end
 
--- Every tick: our display on the phone while our screen is open, the phone's own back otherwise.
 function M.tick()
     Phone.load()
     Phone.game_release()

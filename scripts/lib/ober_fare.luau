@@ -1,6 +1,5 @@
 --!strict
--- A fare on foot outside the cab: how they wait for it, and how they leave after the ride (to the door of the
--- destination, else off down the street).
+-- A fare on foot outside the cab: how they wait for it, and how they leave after the ride.
 
 local H = require("vise_helpers")
 local U = require("ober_util")
@@ -21,12 +20,9 @@ local M = {}
 
 type Point = { x: number, y: number, z: number }
 
--- Passenger doors (0 front left, 1 front right, 2 rear left, 3 rear right).
 M.PASSENGER_DOORS = { 1, 2, 3 }
 
--- Out of a waiting scenario (the phone) before the walk or the enter task, its exit played to the end: a task given into
--- it cut it (the fare put the phone away, took it out again and kept it into the car, 12-14 and 12-17). "Using" is over
--- while the exit still plays, the game's own scripts ask for the task and the exit. True once out.
+-- A task given into the scenario's exit cuts it; "using" ends before the exit does.
 type Unwait = { since: number, used: number?, given_up: boolean? }
 local unwaiting: { [string]: Unwait } = {}
 local UNWAIT_LIMIT = 6
@@ -63,7 +59,6 @@ function M.unwait(ped: string): boolean
     return w.given_up == true
 end
 
--- Doors the fare left open, shut (a moment after they sat down or got out).
 function M.shut_doors(cab: string)
     for _, d in M.PASSENGER_DOORS do
         local ok, ratio = call("VEHICLE::GET_VEHICLE_DOOR_ANGLE_RATIO", "h,i32->f32", cab, d)
@@ -74,8 +69,6 @@ function M.shut_doors(cab: string)
     end
 end
 
--- How a fare waits once at the spot: on the phone (as most do now, user 12-14), faces the player, paces, or stands
--- and looks at the player. `called`: the cab is here, they face it. Returns its name.
 M.ON_PHONE = "on the phone"
 function M.wait(ped: string, called: boolean?): string
     local player = H.player_ped()
@@ -104,67 +97,35 @@ function M.wait(ped: string, called: boolean?): string
     else
         call("TASK::TASK_STAND_STILL", "h,i32->", ped, -1)
     end
-    if player ~= nil and how ~= "faces the player" then
-        -- head only (a secondary task): duration, flags, priority
-        call("TASK::TASK_LOOK_AT_ENTITY", "h,h,i32,i32,i32->", ped, player, -1, 0, 2)
-    end
     return how
 end
 
--- Every fare that got out attacked the player once let go: a fare that leaves stays calm (non-temporary events
--- blocked, still ours) until out of the car and 25 m away or 15 s on, then walks off as an ordinary ped.
--- A fare let go near the player attacked them (seen at a petrol station): let go only once 25 m away, at the
--- latest after two minutes. A fare with a door walks to it and goes in (is deleted there).
+-- Let go near the player, a fare attacks them: let go only once this far away, at the latest after this long.
 local CALM_SECONDS, CALM_DISTANCE = 120, 25
--- Out of sight while walking to the door: gone in.
+-- Farther than this from the player and no longer shown by the game, a fare on the way is gone.
 local SIGHT = 150
--- `phase`: "plan" (the walk to the door is searched, also while still getting out), "walk", "enter", "wait_plan",
--- "dragged" (the driver pulled them out of the cab: until they are on their feet), "car" (they fight the driver for the cab),
--- "wait_walk" (no walk to the door or the yard: to a place off the road; "no_way" until out of the car), "net" (there, or
--- at a door that stays shut: ober_net until out of view), "inside" (through the door: ober_inside), "wander" (walks off as a pedestrian), "confront" (the player
--- pushed or followed them too far: ober_mind), "strand" (the ride broke off on the way: the phone, then off as a pedestrian).
--- A house without a door (`yard`): "yard_plan" (the walk to a spot on the lot or behind the house is searched),
--- "yard_walk", "spot_start", "spot" (does what the spot is for), "behind" (at the back of the house).
--- `goals` in turn: the lot's spots in random order, then the back.
--- `beside`: something stands on the spot (or its action did not start): a standing one where the fare is.
 type Goal = { p: Point, spot: Drops.Spot?, hand: boolean?, looked: boolean?, beside: boolean? }
 type Leaving = { ped: string, cab: string?, t: number, out_at: number?, door: Point?, phase: string,
     cands: { Point }, ci: number, ask: number?, ask_t: number, target: Point?, entering: Enter?, hidden: number,
     why: string?, base: Point?, nx: number, ny: number, near_end: Point?, goals: { Goal }?, goal: Goal?,
-    spot: Drops.Spot?, csides: { number }?, coned: boolean?, pre: boolean?, from: Point?, ahead: boolean?,
+    spot: Drops.Spot?, csides: { number }?, coned: boolean?, pre: boolean?, from: Point?, ahead: boolean?, way: number?,
     clear_rounds: number?, cleared_ci: number?, open_way: Nav.Walk?, home: boolean?, spot_at: number?, path: { Point }?, net: Net.Net?,
     door_id: string?, hurried: boolean?, calm: number?, since: number?, was_open: boolean?, look_t: number?, other_tried: boolean?, beside: boolean?,
     inside: Inside.Inside?, no_way_in: boolean?, up: number?, wheel_at: number?, told_out: boolean?, idle: number?,
     tries: number?, stranded: boolean?, strand_t: number?, phone_at: number? }
--- As the game's scripts do it: never a walk to a point off the nav mesh (the map's door point lies in the wall, and
--- the walk then never starts). The walk goes to the last point of a path from the game's foot path search to points
--- in front of the door (from its door object, else from the map's door toward the kerb): the search ends its path
--- on the nav mesh by itself (the nearest nav mesh point query found nothing at 6 of 8 doors). Only the last metres
--- through the doorway go straight. Barrels or crates on the doorstep take the points in front off the mesh: when
--- none of the first APPROACH_FRONT finds a path at all, points beside them and farther out (metres out, to the side).
--- A path that ends short of the door ends there for every point (one request a second: the fare would only stand).
--- The far side right after the front: a door can face away from the street (session 67: the house's door opened to
--- its yard, the points toward the fare lay indoors, the waiting walk then reached the yard side at once).
--- No points beside these or farther out: six more were asked until 12-18, a second each with the fare standing by the
--- cab, and none of 81 logged walks came from them (78 from the first, 3 from the third and fourth).
+-- Never a walk to a point off the nav mesh: the map's door point lies in the wall, and the walk never starts.
+-- A door can face away from the street: the far side right after the front.
 local APPROACH_STEPS = { { 1.0, 0 }, { 0.0, 0 }, { 2.0, 0 }, { 1.0, 0, -1 }, { 2.0, 0, -1 } }
 local APPROACH_FRONT = 3
--- No walk to the door, but its path ends this near it, level and off the road (in the courtyard of a block whose flat
--- doors lie on stairs and walkways the search does not climb): the fare goes there as behind a house, gone out of view.
+-- No walk to the door, but its path ends this near: flat doors lie on stairs and walkways the search does not climb.
 local INSIDE_END = 12
 local APPROACH_RISE, APPROACH_BEHIND = 1.5, -0.3
--- A path's end this near the door (on the nav mesh in front of it) is the goal.
 local PATH_END_DOOR, PATH_LONGEST, ASK_SECONDS = 4, 120, 8
--- Nothing more to come (the net, behind the house): gone once out of view this long.
 local HIDDEN_SECONDS = 2
--- A house without a door: a path ending this near a spot (it sits on the nav mesh) or the back point (behind the
--- house, off the mesh where the lot's box ends) is the walk's goal; out of view behind the house, the fare is gone
--- (the player following finds nobody in the garden). Hidden counts as "occluded" only this near the back point.
+-- Occluded counts only near the back point, where the house stands between.
 local SPOT_END, BACK_END, YARD_RISE, BACK_OCCLUDED = 1.5, 8, 3, 10
--- A walk-to point set by hand lies on the nav mesh: a path ending farther off ended at a wall or fence (a fare stood
--- at a garden wall behind a house, 12-15).
+-- A hand-set point lies on the nav mesh: a path ending farther off ended at a wall or fence.
 local HAND_END = 2
--- A fare left to the game at a spot: whether and when the game clears them away, for the log only.
 local WATCH_SECONDS = 600
 type Watch = { ped: string, t: number, d: number, scenario: boolean?, spot: Drops.Spot }
 local watched: { Watch } = {}
@@ -184,24 +145,17 @@ local function gone_in(e: Leaving)
     call("ENTITY::DELETE_ENTITY", "buf->", handle_buffer(e.ped))
 end
 
--- At the door: the door objects of the doorway (one leaf, or both of a double door). The game's own walk takes the
--- fare in, as any ped (they push a swing door open as they walk; the game knows the doorway on its nav mesh). Ours is
--- only which side is inside: away from the side the walk came from. Our own reading of the door (hinge, heading, leaf
--- width, which way it swings) put fares beside the doorway and swung doors toward them, again and again (12-14).
--- A locked door stays shut to a walking ped even once unlocked (12-13, 12-14): unlocked, the game opens it away from
--- the fare; shut and locked again after. Only at houses, where the fare has the key: a shop's locked door is left alone
--- (closed, or one the player breaks in by), and the fare waits in front of it.
+-- A locked door stays shut to a walking ped even once unlocked: the game opens it away from the fare.
+-- Only at houses, where the fare has the key.
 type Leaf = { id: string, unlocked: boolean }
 type Enter = { leaves: { Leaf }, mid: Point, fx: number, fy: number, t: number, max_ratio: number, unlocked: boolean,
     indoor: boolean, room: number, target: Point, swings: number, again: boolean? }
 local ENTER_NEAR, PAIR_GAP, PAIR_ANGLE = 3.5, 3.2, math.rad(15)
 local NAV_IN, NAV_SNAP, NAV_LIMIT = { 3, 5 }, 2.0, 15
--- A nav mesh point the game names behind the door counts from this depth on: the walk is "there" 1.3 m before its point, and
--- one named 1.7 m in ended 0.5 m past the line, in the doorway (12-18).
+-- The walk is "there" 1.3 m short of its point: one behind a door must lie this deep.
 local NAV_DEEP = 2.2
--- Unlocked but not moved by "away from the fare" (12-16, one of three): swung by its ratio, one way, then the other.
+-- Some unlocked doors do not move "away from the fare": swung by ratio, one way, then the other.
 local SWING, SWING_WAIT = { 1.0, -1.0 }, 1.0
--- Through: this far past the doorway, with the door moved this far or the game's word that the fare is inside.
 local PASSED_DEPTH, PUSHED = 0.8, 0.2
 
 local function leaf_of(d: Doors.Door): Leaf?
@@ -238,8 +192,7 @@ local function inside_target(b: Point, fx: number, fy: number): Point
     return { x = b.x + fx * NAV_IN[1], y = b.y + fy * NAV_IN[1], z = b.z }
 end
 
--- A shop open when the cab stops may be shut by the game before the fare is there (seen 18 s later, the cab gone or not):
--- it still lets them in, opened as they stand before it. One locked from the start stays so.
+-- The game may shut an open shop before the fare is there: it is opened for them all the same.
 local SHOP_LOOK = 1
 local function shop_look(e: Leaving, dt: number)
     if e.home or e.door == nil or e.was_open then
@@ -318,11 +271,9 @@ local function begin_enter(e: Leaving, fp: Point): boolean
     return true
 end
 
--- Set once `wait_there` is defined (below): a fare at a door that did not let them in waits there.
+-- Assigned once `wait_there` is defined below.
 local wait_at: (Leaving) -> () = nil :: any
 
--- Through the doorway: on inside (ober_inside). Not through: waits at the door until out of view, as someone waiting to be let in (a
--- fare that vanished at a shut door was seen).
 local function enter_done(e: Leaving, n: Enter, how: string, through: boolean?)
     log(string.format("fare %s after %.1f s (door ratio max %.2f)", how, n.t, n.max_ratio))
     if through then
@@ -347,8 +298,7 @@ local function enter_done(e: Leaving, n: Enter, how: string, through: boolean?)
     end
 end
 
--- Whether the game has the fare in an interior (none behind a door with no interior). Just past a doorway the game may
--- not have them in it yet: a fare 0.8 m inside an open door counted as outside and walked back out (12-14).
+-- Just past a doorway the game may not have them in the interior yet.
 local function inside_now(e: Leaving, n: Enter): boolean
     if not n.indoor then
         return true
@@ -357,7 +307,6 @@ local function inside_now(e: Leaving, n: Enter): boolean
     return not ok or (type(id) == "number" and id ~= 0)
 end
 
--- True once the fare is in or waits at the door.
 local function enter_tick(e: Leaving, fp: Point?, dt: number): boolean
     local n = e.entering :: Enter
     n.t += dt
@@ -380,8 +329,7 @@ local function enter_tick(e: Leaving, fp: Point?, dt: number): boolean
     end
     local depth = if fp ~= nil then ((fp :: Point).x - n.mid.x) * n.fx + ((fp :: Point).y - n.mid.y) * n.fy
         else -math.huge
-    -- past the doorway: through a door that moved, or by the game's word that the fare is inside (a walk that went
-    -- round the building's corner is past the line too)
+    -- a walk that went round the building's corner is past the line too
     if depth > PASSED_DEPTH and (n.max_ratio >= PUSHED or inside_now(e, n)) then
         enter_done(e, n, "went in by the game's own walk", true)
         return true
@@ -398,7 +346,6 @@ local function enter_tick(e: Leaving, fp: Point?, dt: number): boolean
     return false
 end
 
--- Where the fare walks to before going in: points on the nav mesh in front of the doorway, nearest first.
 local function approach_points(door: Point, outside: Point): ({ Point }, Point, number, number, { number })
     local base = door
     local nx: number, ny: number = outside.x - door.x, outside.y - door.y
@@ -456,8 +403,7 @@ local function new_leaving(fare: string, cab: string?, door: Point?, yard: Drops
     return e
 end
 
--- The walk to the door (or the yard) planned on the way in, from the stop, while the fare still rides: the game
--- answers one foot path search a second, and a fare stood 12 s by the cab while eleven points were asked (12-14).
+-- Planned while the fare still rides: the path search takes one request a second.
 function M.plan_ahead(fare: string, stop: Point, door: Point?, yard: Drops.Yard?, home: boolean?)
     if leaving_of(fare) ~= nil or (door == nil and yard == nil) then
         return
@@ -468,9 +414,6 @@ function M.plan_ahead(fare: string, stop: Point, door: Point?, yard: Drops.Yard?
     log("walk after the ride planned ahead from the stop")
 end
 
--- The fare gets out (if still seated) and leaves; to `door` when given, else to the `yard` of a house without a
--- door when given. The walk is planned while they get out, unless it was planned ahead for the same door.
--- `stranded`: the ride broke off on the way, so with no door or yard of theirs here they take the phone and walk off.
 function M.release(fare: string, cab: string?, door: Point?, yard: Drops.Yard?, home: boolean?, no_way_in: boolean?,
     stranded: boolean?)
     if not exists(fare) then
@@ -504,10 +447,7 @@ function M.release(fare: string, cab: string?, door: Point?, yard: Drops.Yard?, 
     table.insert(leaving, e)
 end
 
--- No door, or no walk to the door or the yard: the fare goes to a walkable point off the road, toward the house
--- when one is found, and waits there doing something (phone, smoke, a drink) until out of view; never pacing
--- (pacing around a point by the kerb took fares onto the street). Candidates in turn: where the path toward the door
--- ended, a walkable point near the house, pavement near the fare; none reachable -> walks off as a pedestrian.
+-- Never pacing: pacing by the kerb took fares onto the street.
 local WAIT_END = 3
 local off_road = Nav.off_road
 
@@ -534,20 +474,18 @@ local function house_point(e: Leaving): Point?
     return nil
 end
 
--- 40000: no heading of ours, as the game's scripts give it.
+-- 40000: no heading, as the game's scripts give it.
 local function wander(e: Leaving)
     e.phase = "wander"
     call("TASK::TASK_WANDER_STANDARD", "h,f32,i32->", e.ped, 40000.0, 0)
     call("PED::SET_PED_KEEP_TASK", "h,b->", e.ped, true)
 end
 
--- The point a fall is known by: the house's or shop's door, else the spot or back they were to go to.
 local function known_by(e: Leaving, fp: Point): Point
     local goals = e.goals
     return e.door or (if goals ~= nil and #goals > 0 then goals[#goals].p else fp)
 end
 
--- Nowhere to wait at all: off as a pedestrian at once, kept as a fall too.
 local function net_off(e: Leaving, why: string)
     local fp, player = position(e.ped), H.player_ped()
     if fp ~= nil then
@@ -558,9 +496,7 @@ local function net_off(e: Leaving, why: string)
     wander(e)
 end
 
--- A ride that broke off on the way (user 12-18): nowhere of theirs to go to here. The phone, in use for a few seconds,
--- and off as a pedestrian with it (let go into a walk from the phone it stays in the hand, 12-18); standing on the road
--- both at once. No place off the road is looked for and no fall is kept: no point of the list is at fault.
+-- A ride broken off on the way: no fall is kept, no point of the list is at fault.
 local STRAND_USE, STRAND_LIMIT = 4, 14
 local function strand(e: Leaving, fp: Point)
     local okh, h = call("ENTITY::GET_ENTITY_HEADING", "h->f32", e.ped)
@@ -642,8 +578,6 @@ local function linger(e: Leaving, why: string)
     e.hidden = 0
 end
 
--- A planned walk is looked along for loose objects first: with some in its path they are blocked for this fare and
--- the same goal is asked again (false); the path then goes round them, or there is none where they close the way.
 local CLEAR_ROUNDS = 2
 local function clear_way(e: Leaving, w: Nav.Walk, what: string): boolean
     if e.cleared_ci ~= e.ci then
@@ -658,9 +592,7 @@ local function clear_way(e: Leaving, w: Nav.Walk, what: string): boolean
     return false
 end
 
--- The blocks shut the way they were to lead round (12-17: a sofa on a deck and two bushes under a house on stilts, the fare
--- stood by the cab through every other point; so in 23 of 94 logged walks): the way as the game found it first, without
--- them. Caught on the way, the fare is "stuck" as on any walk.
+-- The blocks can close the way they were to lead round: then the way as the game found it.
 local function way_as_found(e: Leaving, what: string): Nav.Walk?
     local w = e.open_way
     if e.cleared_ci ~= e.ci or w == nil then
@@ -672,8 +604,7 @@ local function way_as_found(e: Leaving, what: string): Nav.Walk?
     return w
 end
 
--- On to the next goal. When the objects blocked for this one closed its way, their blocks go first: kept, they shut
--- the ways to every later goal and waiting place too (12-15, the fare stood by the cab).
+-- Kept, the blocks of a closed goal shut the ways to every later goal too.
 local function next_goal(e: Leaving, what: string)
     if e.cleared_ci == e.ci then
         log(what .. ": closed by the objects in the way, their blocks removed")
@@ -683,7 +614,6 @@ local function next_goal(e: Leaving, what: string)
     e.ci += 1
 end
 
--- The walk to the first waiting place a path reaches (its end off the road).
 local function wait_plan_tick(e: Leaving, dt: number)
     local fp = position(e.ped)
     if fp == nil then
@@ -723,7 +653,7 @@ local function wait_plan_tick(e: Leaving, dt: number)
                 return
             end
             e.target = last
-            if Walk.start(e.ped, last, 0.5, false, APPROACH_RISE) then
+            if Walk.start(e.ped, last, 0.5, false, APPROACH_RISE, nil, w.length) then
                 e.phase = "wait_walk"
                 log(string.format("the fare walks %.0f m to wait at %.1f %.1f", w.length, last.x, last.y))
                 return
@@ -733,9 +663,7 @@ local function wait_plan_tick(e: Leaving, dt: number)
     next_goal(e, "waiting place")
 end
 
--- Into the net: from a door that stays shut (`door`) they step aside first, else they stand where they can stay.
--- Aside is back along the walk as far as the pavement goes: 3.5 m back was the road at a door a few metres from the kerb,
--- and the fare took the phone in front of the door (12-18).
+-- Aside only as far back as the pavement goes.
 local ASIDE = { 3.5, 2.5, 1.5 }
 local function into_net(e: Leaving, door: boolean)
     local fp = position(e.ped)
@@ -744,7 +672,6 @@ local function into_net(e: Leaving, door: boolean)
     end
     local player = H.player_ped()
     local tries = if e.net ~= nil then (e.net :: Net.Net).tries else nil
-    -- the back to the house, as someone who turned away from the door
     local hp, h = house_point(e), 0
     if hp ~= nil then
         h = math.atan2(-((fp :: Point).x - (hp :: Point).x), (fp :: Point).y - (hp :: Point).y)
@@ -778,15 +705,13 @@ end
 
 local function start_walk(e: Leaving)
     local t = e.target :: Point
-    if Walk.start(e.ped, t, 0.5, false, APPROACH_RISE) then
+    if Walk.start(e.ped, t, 0.5, false, APPROACH_RISE, nil, e.way) then
         e.phase = "walk"
     else
         linger(e, "no walk could be given")
     end
 end
 
--- The foot path search to the approach points in turn; the first with a path that ends at it is the walk's goal.
--- Planned ahead (`pre`): from the stop, the fare still riding.
 local function plan_tick(e: Leaving, dt: number)
     local fp = if e.pre then e.from else position(e.ped)
     if fp == nil then
@@ -838,7 +763,7 @@ local function plan_tick(e: Leaving, dt: number)
             if as_found == nil and not clear_way(e, w, what) then
                 return
             end
-            e.target, e.path = last, w.points
+            e.target, e.path, e.way = last, w.points, w.length
             e.nx, e.ny = e.nx * side, e.ny * side
             log(string.format("walk to the door: %.0f m, %+.1f m (%d points, approach point %d)", w.length,
                 last.z - (fp :: Point).z, #w.points, e.ci))
@@ -863,8 +788,7 @@ local function plan_tick(e: Leaving, dt: number)
     end
 end
 
--- The goal's spot is someone else's: another spot of the lot that is free, else the net (phone, then what the game has free
--- near by). The point behind the house is no way out here: on open grounds it is the taken spot itself.
+-- The back point is no way out here: on open grounds it is the taken spot itself.
 local SPOT_LOOK, SPOT_ASIDE = 6, 3
 local function spot_taken(e: Leaving, fp: Point): boolean
     local goals = e.goals :: { Goal }
@@ -890,8 +814,6 @@ local function spot_taken(e: Leaving, fp: Point): boolean
     return true
 end
 
--- A house without a door: the foot path search to each goal in turn (spots, then the back); the first path that ends
--- at its goal is the walk.
 local function yard_plan_tick(e: Leaving, dt: number)
     local fp = if e.pre then e.from else position(e.ped)
     local goals = e.goals :: { Goal }
@@ -951,14 +873,14 @@ local function yard_plan_tick(e: Leaving, dt: number)
             if as_found == nil and not clear_way(e, w, "house without a door, " .. what) then
                 return
             end
-            e.goal, e.target, e.path = g, last, w.points
+            e.goal, e.target, e.path, e.way = g, last, w.points, w.length
             if g.spot ~= nil then
                 Scen.ahead(e.ped, (g.spot :: Drops.Spot).scenario)
             end
             log(string.format("house without a door: walk to the %s, %.0f m (%d points, ends %.1f m from it)", what,
                 w.length, #w.points, d))
             if e.out_at ~= nil then
-                if Walk.start(e.ped, last, 0.5, false, APPROACH_RISE) then
+                if Walk.start(e.ped, last, 0.5, false, APPROACH_RISE, nil, w.length) then
                     e.phase = "yard_walk"
                 else
                     linger(e, "no walk could be given")
@@ -979,16 +901,13 @@ local function yard_plan_tick(e: Leaving, dt: number)
     next_goal(e, "house without a door, " .. what)
 end
 
--- Out of the player's view: off screen, or (only near the back point, where the house stands between) occluded.
--- On the way (not yet behind the house or waiting), a fare out of view is gone only this far from the player: one
--- vanished mid car park when the camera turned away for a moment.
+-- On the way a fare out of view is gone only this far from the player: the camera may turn away for a moment.
 local WALK_GONE_DISTANCE = 60
 local function far_off(here: Point?, fp: Point?): boolean
     return here ~= nil and fp ~= nil and distance(here :: Point, fp :: Point) >= WALK_GONE_DISTANCE
 end
 
--- Within SIGHT and inside the rendered camera's view (a cone over the picture's diagonal, 16:9, VIEW_MARGIN wider).
--- IS_ENTITY_ON_SCREEN alone said "off screen" for a fare waiting in plain view (Grassrivers Center, 12-14).
+-- IS_ENTITY_ON_SCREEN can say "off screen" for a fare in plain view.
 local VIEW_MARGIN = math.rad(10)
 local function in_view_cone(p: Point): boolean
     local okc, cx, cy, cz = call("CAMERA::GET_FINAL_RENDERED_CAM_COORD", "->v3")
@@ -1041,7 +960,7 @@ local function out_of_view(e: Leaving, fp: Point?): (boolean, string)
     return false, ""
 end
 
--- At a spot: its scenario, checked for SPOT_CHECK seconds before it counts as not started (the game takes 5-7).
+-- A scenario takes seconds to start.
 local SPOT_CHECK, SPOT_POLL = 15, 0.5
 local function spot_scenario(e: Leaving)
     local s = e.spot :: Drops.Spot
@@ -1064,7 +983,6 @@ local function at_spot(e: Leaving, s: Drops.Spot)
     spot_scenario(e)
 end
 
--- Where the fare stands and faces against the spot (GET_ENTITY_HEADING is in radians): checks the spot data's heading.
 local function on_spot(ped: string, s: Drops.Spot): string
     local p = position(ped)
     local okh, h = call("ENTITY::GET_ENTITY_HEADING", "h->f32", ped)
@@ -1090,7 +1008,6 @@ local function spot_check(e: Leaving, dt: number)
     if e.hidden < SPOT_CHECK then
         return
     end
-    -- no scenario: something to do standing right there, then behind the house instead (the back is the last goal)
     local s = e.spot :: Drops.Spot
     if not e.other_tried then
         e.other_tried, e.beside = true, true
@@ -1106,8 +1023,7 @@ local function spot_check(e: Leaving, dt: number)
     e.phase = "yard_plan"
 end
 
--- At the spot, doing what it is for: ours until the player is gone (left to the game at once, one had walked 27 m off
--- within 30 s), then the game's like any walker. True once let go.
+-- Left to the game at once, a fare at a spot walks off.
 local function spot_tick(e: Leaving, dt: number, gone: boolean): boolean
     e.hidden = if gone then e.hidden + dt else 0
     if e.hidden >= HIDDEN_SECONDS then
@@ -1128,7 +1044,6 @@ local function spot_tick(e: Leaving, dt: number, gone: boolean): boolean
     return false
 end
 
--- Fares left to the game at a spot: logs whether the scenario runs and when the game clears them away.
 local watch_t = 0
 local function watch_tick(dt: number)
     if #watched == 0 then
@@ -1169,13 +1084,10 @@ local function watch_tick(dt: number)
     end
 end
 
--- Danger near a fare on foot after the ride (user 12-15: one walked on unmoved through a shoot-out and was run over):
--- shots, an explosion, a fight, read off the people around. Someone who only runs away is none (user 12-18: that ended
--- three rides in some 25, seconds after the fare appeared). The fare is then let go and reacts as any passer-by; the
--- calm they keep while leaving is only against attacking the player (12-10).
+-- Someone who only runs away is no danger.
 local DANGER_RANGE = 40
 M.DANGER_EVERY = 0.5
--- IS_PED_IN_COMBAT with nobody named: in combat with anyone, as the game's scripts ask it (131 of 135 calls)
+-- IS_PED_IN_COMBAT with an empty handle: in combat with anyone.
 local NOBODY = string.rep("\0", 16)
 local danger_t = 0
 function M.danger(p: Point, player: string?): string?
@@ -1205,7 +1117,6 @@ function M.danger(p: Point, player: string?): string?
     return nil
 end
 
--- What was planned for a fare who leaves in another way.
 local function unplan(ped: string)
     local e, at = leaving_of(ped)
     if e ~= nil then
@@ -1217,14 +1128,18 @@ local function unplan(ped: string)
     unwaiting[ped] = nil
 end
 
--- Out of our hands, to react to the danger as the game's people do.
 function M.flee(ped: string)
     unplan(ped)
     call("TASK::CLEAR_PED_TASKS", "h,b->", ped, false)
     let_go(ped)
 end
 
--- Dead, or gone from the world: the body is the game's again (kept as ours it lay there for good).
+function M.own(ped: string)
+    unplan(ped)
+    let_go(ped)
+end
+
+-- Kept as ours, a body lies there for good.
 function M.lost(ped: string)
     unplan(ped)
     if exists(ped) then
@@ -1234,9 +1149,6 @@ function M.lost(ped: string)
     end
 end
 
--- Dragged out of the cab by the driver (user 12-18: such a fare stood by, their events blocked, and got in again 16 s
--- later as if nothing had happened). Never a passenger again: once on their feet they get away, face the driver, or
--- fight for the car and drive off in it (ober_mind).
 function M.dragged(ped: string, cab: string?)
     if not exists(ped) then
         return
@@ -1247,8 +1159,7 @@ function M.dragged(ped: string, cab: string?)
     table.insert(leaving, e)
 end
 
--- On their feet this long before they act (a task given while they are pulled or lie there is lost); acted on at the
--- latest after DRAGGED_LIMIT, and a pull that never ended outside ends by their own getting out then.
+-- A task given while they are pulled or lie there is lost.
 local DRAGGED_UP, DRAGGED_LIMIT = 0.5, 10
 local function dragged_tick(e: Leaving, dt: number): boolean
     local okj, pulled = call("PED::IS_PED_BEING_JACKED", "h->b", e.ped)
@@ -1275,13 +1186,9 @@ local function dragged_tick(e: Leaving, dt: number): boolean
     return true
 end
 
--- They fight this long, then go for the wheel; at once when the driver sits there (they pull them out in turn) or is
--- this far from the cab. With the cab this far away, or after CAR_LIMIT, there is nothing to fight for. The drive is
--- the game's own pair of speed and flags for someone who takes a car at the roadside.
+-- The drive is the game's own for someone who takes a car at the roadside.
 local CAR_FIGHT, CAR_FREE, CAR_LOST, CAR_LIMIT = 8, 6, 40, 45
--- Beaten off (knocked down, pushed from the door) their task is gone: one stood by the cab for 33 s until the limit
--- (user 12-18). Standing still, not fighting and not getting in for this long, they make their next move: the wheel
--- once more, and beaten off again they run.
+-- Beaten off (knocked down, pushed from the door), their task is gone.
 local CAR_IDLE, CAR_TRIES = 1.5, 2
 local function to_the_wheel(e: Leaving, cab: string)
     e.wheel_at, e.tries, e.idle = e.t, (e.tries or 0) + 1, 0
@@ -1347,7 +1254,6 @@ local function net_end(e: Leaving, how: string)
     e.net = nil
 end
 
--- A fare planned anew from where they stand: to the door, or to a spot of the lot.
 local function from_here(e: Leaving, fp: Point)
     e.ci, e.ask, e.ask_t, e.target, e.near_end, e.cleared_ci = 1, nil, 0, nil, nil, nil
     if e.door ~= nil then
@@ -1360,13 +1266,11 @@ local function from_here(e: Leaving, fp: Point)
     end
 end
 
--- The player pushed them or stays at their heels. True when they are the game's from now on.
 local function pressed(e: Leaving, how: string): boolean
     local own = e.home == true
     if e.net ~= nil and e.phase == "net" then
         Net.nudge(e.net :: Net.Net)
     end
-    -- already hurrying in: only a push stops them
     if not Mind.enough(e.ped, how, own) or (e.hurried and how == "followed") then
         return false
     end
@@ -1393,7 +1297,6 @@ local function pressed(e: Leaving, how: string): boolean
     return true
 end
 
--- Face to face with the player until they leave them alone, then on where they were going. True when let go.
 local CONFRONT_FAR, CONFRONT_CALM, CONFRONT_LIMIT = 15, 3, 60
 local function confront_tick(e: Leaving, fp: Point?, here: Point?, dt: number): boolean
     local far = fp == nil or here == nil or distance(here :: Point, fp :: Point) > CONFRONT_FAR
@@ -1441,7 +1344,7 @@ function M.tick(dt: number)
             continue
         end
         shop_look(e, dt)
-        -- out = no longer in the car at all (a task given during the exit animation would cut it off)
+        -- a task given during the exit animation would cut it off
         local inside = false
         if e.cab ~= nil and exists(e.cab) then
             local oki, s = call("PED::IS_PED_IN_VEHICLE", "h,h,b,b,b->b", e.ped, e.cab :: string, false, false, false)
@@ -1456,7 +1359,7 @@ function M.tick(dt: number)
             if e.phase == "ready" then
                 start_walk(e)
             elseif e.phase == "yard_ready" then
-                if Walk.start(e.ped, e.target :: Point, 0.5, false, APPROACH_RISE) then
+                if Walk.start(e.ped, e.target :: Point, 0.5, false, APPROACH_RISE, nil, e.way) then
                     e.phase = "yard_walk"
                 else
                     linger(e, "no walk could be given")
@@ -1513,7 +1416,8 @@ function M.tick(dt: number)
             continue
         end
         local fp = position(e.ped)
-        local seen = here ~= nil and fp ~= nil and distance(here, fp) <= SIGHT
+        -- Far from the player is not out of the picture: beyond SIGHT a fare still counts as seen while the game shows them.
+        local seen = here ~= nil and fp ~= nil and (distance(here, fp) <= SIGHT or not off_screen(e, fp))
         if e.phase == "confront" then
             if confront_tick(e, fp, here, dt) then
                 table.remove(leaving, i)
@@ -1531,7 +1435,7 @@ function M.tick(dt: number)
             continue
         end
         if e.phase == "spot_start" then
-            -- the action takes 5 to 10 s to start: someone of the game's may step onto the spot meanwhile (12-17, Fort Acid)
+            -- someone of the game's may step onto the spot before the action starts
             if fp ~= nil and not e.beside and e.ask_t + dt >= SPOT_POLL and not Scen.running(e.ped) and spot_taken(e, fp :: Point) then
                 continue
             end
@@ -1581,7 +1485,6 @@ function M.tick(dt: number)
                         at_spot(e, g.spot :: Drops.Spot)
                     else
                         e.phase = "behind"
-                        -- doing something there, as fares waiting by the road do (pacing looked like standing about)
                         local okh, h = call("ENTITY::GET_ENTITY_HEADING", "h->f32", e.ped)
                         local sc = Scen.standing()
                         local ok = Scen.here(e.ped, sc, if okh and type(h) == "number" then h else 0)
@@ -1684,12 +1587,10 @@ function M.tick(dt: number)
     end)
 end
 
--- How many fares are on foot after their ride, for the log.
 function M.on_foot(): number
     return #leaving
 end
 
--- Script unload: every fare still leaving becomes an ordinary ped.
 function M.let_all_go()
     for _, e in leaving do
         Walk.forget(e.ped)

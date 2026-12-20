@@ -1,9 +1,6 @@
 --!strict
--- Getting out at the destination, on the side of the goal (user 12-15): a fare in the back on the other side slides over
--- the bench first, nearly always on a main road, mostly on a street, sometimes on a car park. The attempt is enough:
+-- Getting out on the goal's side: a fare in the back slides over the bench first. The attempt is enough:
 -- where the seats have no link they get out on their own side.
--- TASK_SHUFFLE_TO_NEXT_VEHICLE_SEAT h,h,i32-> (ped, vehicle, the seat to go to), read from its handler; only for a ped
--- who sits there. The game's scripts poll the seat to see that it is done.
 
 local U = require("ober_util")
 local Board = require("ober_board")
@@ -15,10 +12,8 @@ local M = {}
 type Point = { x: number, y: number, z: number }
 type Slide = { cab: string, seat: number, from: number, t: number }
 
--- By the stop's traffic: 0 car park or lane, 1 street, 2 main road.
 M.SHARE = { [0] = 0.3, [1] = 0.7, [2] = 0.95 } :: { [number]: number }
 local SECONDS = 5
--- The goal nearly ahead or behind (metres to the side, share of the distance along): their own door.
 local ASIDE, ALONG = 1.5, 0.4
 local NAMES = { [1] = "left", [2] = "right" }
 
@@ -33,7 +28,6 @@ local function leave(fare: string, cab: string)
     call("TASK::TASK_LEAVE_VEHICLE", "h,h,i32,u64,u64,u64,i32->", fare, cab, 0, 0, 0, 0, 0)
 end
 
--- The rear seat on the goal's side when the fare sits on the other one and it is free.
 local function other_seat(cab: string, seat: number?, goal: Point): number?
     if (seat ~= 1 and seat ~= 2) or Cabs.side_of_seat(cab, 1) ~= "left" then
         return nil
@@ -68,7 +62,6 @@ function M.start(fare: string, cab: string, goal: Point?, traffic: number?)
     leave(fare, cab)
 end
 
--- Still on the way over the bench; gets out once there (or after SECONDS where they are), the cab standing.
 function M.sliding(fare: string, dt: number, stands: boolean): boolean
     local s = slides[fare]
     if s == nil then

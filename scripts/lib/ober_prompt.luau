@@ -1,17 +1,12 @@
 --!strict
--- The game's own button prompts at the bottom right (HUD::_UI_PROMPT_*) for a ride offer: Accept, whose ring fills
--- by itself over the offer's time (a short hold fills it at once; either way it reports "hold completed"), and
--- Decline. Tried in game 12-13: only the context actions report presses (the menu and frontend ones never did); the
--- timed mode's ring reported neither a press nor its end; a second prompt on the same action does not show. A
--- prompt is deleted at once while still valid, as the game's scripts do with a completed hold prompt: switched to
--- standard mode and hidden before a later delete, a completed ring stayed on screen, frozen.
+-- The game's button prompts for an offer: Accept (its ring fills by itself) and Decline.
+-- A completed prompt is deleted at once: hidden first, it freezes on screen.
 local U = require("ober_util")
 
 local call, log = U.call, U.log
 
 local M = {}
 
--- The game's "Accept" and "Decline" (global text block, in the player's language).
 local ACCEPT_LABEL, DECLINE_LABEL = 0x44C423F6, 0x1DC4BA7F
 local ACCEPT_ACTION, DECLINE_ACTION = vise.joaat("INPUT_CONTEXT_A"), vise.joaat("INPUT_CONTEXT_B")
 
@@ -20,9 +15,7 @@ local HOLD_MS = 200
 local accept_id: number? = nil
 local decline_id: number? = nil
 local was_down: { [string]: boolean } = {}
--- A press counts only after the button was seen up once since the prompts were made: Circle still down from closing
--- the map is no decline. (A 1 s grace after the map instead lost a quick decline: Accept's ring stays completed,
--- a tap does not.)
+-- A press counts only after the button was seen up once: Circle still down from closing the map is no decline.
 local armed: { [string]: boolean } = {}
 
 local function make(action: number, label: number, fill_ms: number?): number?
@@ -57,7 +50,12 @@ function M.clear()
     armed = {}
 end
 
--- Accept (its ring fills over `seconds`) and Decline; false when the game made none.
+-- A save was loaded: the old prompts went with it, and their ids may be the new world's.
+function M.forget()
+    accept_id, decline_id = nil, nil
+    was_down, armed = {}, {}
+end
+
 function M.offer(seconds: number): boolean
     M.clear()
     accept_id = make(ACCEPT_ACTION, ACCEPT_LABEL, math.floor(seconds * 1000))
@@ -94,7 +92,6 @@ local function filled(id: number?): boolean
     return ok and done == true
 end
 
--- "accept" (Accept's ring full, held or run out) or "decline" (a press), once, else nil.
 function M.answer(): string?
     if filled(accept_id) and not was_down["accept"] then
         was_down["accept"] = true

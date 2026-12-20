@@ -1,6 +1,5 @@
 --!strict
--- Ober's helpers: native calls, the log, HUD texts, positions. The main script advances `M.clock` each tick (log lines
--- and text timing read it).
+-- Ober's helpers: native calls, the log, HUD texts, positions; the main script advances M.clock.
 local H = require("vise_helpers")
 
 local M = {}
@@ -27,8 +26,7 @@ local function log(text: string)
     vise.log(string.format("ober: [%.1f] %s", M.clock, text))
 end
 
--- Text without taking the controls (the hint box and the tip notice did): HUD message types 6 (pink mission title) and
--- 11 (toast, as a cash notice); the line at the bottom is ober_line's.
+-- Text without taking the controls (the hint box and the tip notice take them).
 local function hud(kind: number, text: string, seconds: number)
     local gameui = (vise :: any).gameui
     if gameui ~= nil and gameui.hud ~= nil then
@@ -50,9 +48,7 @@ local function distance(a: Point, b: Point): number
     return math.sqrt(dx * dx + dy * dy)
 end
 
--- Game minutes since the script loaded, from the game's clock (read every few seconds; a day turning over, or a
--- night slept through, counts on). A game day lasts about 2 h of real time (5000 ms a game minute by the game,
--- about 7 s measured, 12-13).
+-- From the game's clock, so a day turning over or a night slept through counts on.
 M.game_minutes = 0
 local last_minute: number? = nil
 local game_clock_at = 0
@@ -96,16 +92,14 @@ local function model_of(entity: string): string?
     return if ok then model :: string else nil
 end
 
--- The pause menu or the map is open. The flags are a byte of bits (0, 1, 2 and 7 from different sources), not a bool:
--- the game's scripts test bits 0-1 (& 3).
+-- A byte of bits, not a bool: the game's scripts test & 3.
 local function paused(): boolean
     local ok, flags = call("MISC::_GET_PAUSE_STATE_FLAGS", "->i32")
     return ok and type(flags) == "number" and bit32.band(flags, 3) ~= 0
 end
 
--- VISE runs scripts once per game frame (since 0.6.0), and the game counts no frames while it is paused: no tick comes in
--- the pause menu or the map, and `paused` never sees them. The real clock tells afterwards how long we stood still.
--- Long frames are no standstill: four of 0.7 to 1.1 s in a row started the route four times (12-18).
+-- No tick comes in the pause menu or the map, so paused() never sees them: the real clock tells afterwards.
+-- Long frames are no standstill.
 local STOOD_MIN = 1.5
 local real_last: number? = nil
 M.stood = 0

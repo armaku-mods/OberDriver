@@ -1,10 +1,6 @@
 --!strict
--- The game's own foot path search, asked without a ped walking it: is there a walk from one point to another, and
--- where are its points (on the nav mesh, at ground height). A walk through a gate a ped can push open counts; a
--- fence with no way through gives none. Far from the player the nav mesh is not loaded and the search says "none"
--- for a place that has a walk: ask only near the cab.
--- 1.0.2.1: NAVMESH_REQUEST_PATH h,v3,v3,i32->i32 (ped, from, to, flags; -1 within a second of the last request or
--- with all 8 slots busy), status i32->i32 (2 pending, 1 done), points found i32->b, point i32,i32->v3.
+-- The game's own foot path search, asked without a ped walking it. Far from the player the nav mesh is not loaded
+-- and the search says "none" for a place that has a walk: ask only near the cab.
 
 local H = require("vise_helpers")
 local U = require("ober_util")
@@ -18,15 +14,13 @@ export type Walk = { points: { Point }, length: number }
 -- The game takes one request a second.
 local GAP = 1.1
 local WAIT = 5
--- A request nobody read or dropped is given back after this long: the game has 8 slots, and with all of them held it
--- answers no search for the rest of the session.
+-- Given back after this long: the game has 8 slots, and with all held it answers nothing for the rest of the session.
 local KEEP = 20
 local last_at = -math.huge
 
 type Query = { id: number, t: number }
 local queries: { [number]: Query } = {}
 
--- Starts a request; nil when it cannot be made now (too soon after the last one: ask again later).
 function M.ask(from: Point, to: Point): number?
     if U.clock - last_at < GAP then
         return nil
@@ -57,8 +51,6 @@ local function release(id: number)
     call("PATH::_NAVMESH_CLEAR_REQUESTED_PATH", "i32->", id)
 end
 
--- "pending", "found" with the walk, "nopath" (the search ended without one) or "none" (no answer). The request is
--- released once it is not pending.
 function M.read(id: number): (string, Walk?)
     local q = queries[id]
     if q == nil then
@@ -99,7 +91,6 @@ function M.read(id: number): (string, Walk?)
     return "found", { points = points, length = length }
 end
 
--- Drops a request not read to the end (the job ended).
 function M.drop(id: number?)
     if id ~= nil and queries[id] ~= nil then
         release(id)
@@ -111,7 +102,6 @@ function M.off_road(q: Point): boolean
     return not (okr and road == true)
 end
 
--- Whether a point is on screen (CAMERA::IS_SPHERE_VISIBLE v3,f32->b); true when unknown.
 function M.visible(p: Point, radius: number): boolean
     local ok, yes = call("CAMERA::IS_SPHERE_VISIBLE", "v3,f32->b", p.x, p.y, p.z, radius)
     return not ok or yes == true

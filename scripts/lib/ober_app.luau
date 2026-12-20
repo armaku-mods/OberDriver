@@ -1,6 +1,5 @@
 --!strict
--- Ober's phone app: a tile in the phone's home grid that opens a borrowed Settings screen with Ober's words (the
--- totals, the status, a Start/Quit row). The rest of the mod reaches it through `init`'s hooks.
+-- Ober's phone app: a tile that opens a borrowed Settings screen with Ober's words.
 
 local U = require("ober_util")
 local Text = require("ober_text")
@@ -13,7 +12,6 @@ local M = {}
 
 export type Hooks = {
     ready: () -> boolean,
-    locked: () -> boolean,
     refusal: () -> string?,
     toggle: () -> (),
     closed: () -> (),
@@ -22,9 +20,6 @@ export type Hooks = {
 local hooks: Hooks = {
     ready = function(): boolean
         return false
-    end,
-    locked = function(): boolean
-        return true
     end,
     refusal = function(): string?
         return nil
@@ -37,36 +32,25 @@ function M.init(h: Hooks)
     hooks = h
 end
 
--- The phone app. VISE puts one tile of ours in the phone's home grid (phone.app_add). The grid shows no names; the
--- focused app's name is in the pill under it. The phone reports on UI channel 0xC44A10D7: type
--- 0x984750E7 = the highlight moved (+4 slot, +8 tile id; 0 for rows inside an app), type 0xB841988C = an action
--- (+8): 0xE15DE0A1 an app opened, 0x728E4B44 ("exit") going back, 0xDE4D21CB the phone closed.
 local APP_NAME = "Ober"
 local APP_ICON = "media/ober_icon.png"
 local PHONE_CHANNEL = 0xC44A10D7
 local MSG_FOCUS, MSG_ACTION, ACTION_OPEN, ACTION_CLOSE = 0x984750E7, 0xB841988C, 0xE15DE0A1, 0xDE4D21CB
 local ACTION_BACK = 0x728E4B44
--- Rows of our screen (the borrowed Settings screen): the first one switches ready/inactive.
 local ROW_STATUS = 3 -- the plug-in row (rows 0, 1, the section title 2, then 3)
--- Our tile is a clone of the Settings app: it carries Settings' id, so the phone opens the Settings screen from it
--- (the screen to borrow). VISE writes our name into the pill while our tile has the focus. Both tiles report the
--- same id, so ours is told apart at the launch: VISE counts a launch from our tile (phone.app_poll) when the launch
--- message is peeked, by us as by the phone script, so the count is taken right after our own peek.
+-- A clone of the Settings app (the screen to borrow): both tiles report Settings' id, so ours is told apart
+-- by VISE's count at our own peek.
 local CLONE_OF = 0xA4FEB6F7
--- The Settings screen's words (label hashes), ours while our screen is open: the head (the
--- protagonist's name) and its second line, rows 0 and 1, the plug-in section's title and its first row (2).
 local LBL_HEAD, LBL_SUB = 0x3E223E66, 0x8C61189D
--- the head shows the protagonist's name and picture (the field before the name label); this is the other one's name
+-- The head shows the protagonist's name: this is the other one's.
 local LBL_HEAD_2 = 0x49B643BB
 local AVATARS = { "0xAFDFB932A8245058", "0x3A05722D58C81772" } -- vise-validate: ignore
 local LBL_ROW0, LBL_ROW1, LBL_SECTION, LBL_ROW2 = 0xBF03BCA5, 0x26806143, 0x4E692A09, 0x22D8A919
--- The head's second line and the plug-in row are data-bound, so they can change while the screen is open: VISE puts
--- a second label (words set first) into their field and notifies (phone.label_watch / label_show). The second
--- labels are lent from texts only the Settings app's plug-in page uses.
+-- Data-bound fields can change while the screen is open: VISE puts a second label into them (lent from the
+-- plug-in page's texts).
 local LBL_SUB_ALT, LBL_ROW2_ALT = 0xE9C3A573, 0x32045BA0
 local SCREEN_LABELS = { LBL_HEAD, LBL_HEAD_2, LBL_SUB, LBL_ROW0, LBL_ROW1, LBL_SECTION, LBL_ROW2, LBL_SUB_ALT,
     LBL_ROW2_ALT }
--- The label each live field shows now (the watched one or its second).
 local live_shown: { [number]: number } = {}
 local app_asked = false
 local app_id: number? = nil
@@ -74,8 +58,6 @@ local app_icon: any = 0
 local in_ours = false
 local our_row = 0
 local screen_ours = false
-local lock_sent: boolean? = nil
-local lock_at = 0
 
 local function gameui_phone(): any
     local gameui = (vise :: any).gameui
@@ -97,7 +79,7 @@ local function add_app()
         tostring(if ok then err else id)))
 end
 
--- First tick: load the icon, then ask for the tile (VISE takes a script's tiles out when it unloads).
+-- VISE takes a script's tiles out when it unloads.
 local function setup_app()
     app_asked = true
     local gameui = (vise :: any).gameui
@@ -112,34 +94,6 @@ local function setup_app()
     add_app()
 end
 
--- On foot the tile is locked like a stock app the game locks (the pill says "not available"). VISE takes the state
--- at the next focus, so it is kept current while the phone is open.
-local LOCK_EVERY = 0.25
-
-local function lock_tick()
-    local phone = gameui_phone()
-    if app_id == nil or phone == nil or phone.app_lock == nil or phone.is_open == nil then
-        return
-    end
-    local okp, open = pcall(phone.is_open)
-    if not (okp and open) or U.clock < lock_at then
-        return
-    end
-    lock_at = U.clock + LOCK_EVERY
-    local locked = hooks.locked()
-    if locked == lock_sent then
-        return
-    end
-    local ok, done, err = pcall(phone.app_lock, app_id, locked)
-    if ok and done == true then
-        lock_sent = locked
-    else
-        log(string.format("phone app lock: %s %s", tostring(if ok then done else "error"),
-            tostring(if ok then err else done)))
-    end
-end
-
--- Launches VISE counted from our tile.
 local function launches(): number
     local phone = gameui_phone()
     if app_id == nil or phone == nil or phone.app_poll == nil then
@@ -156,18 +110,19 @@ local function launches(): number
     return n
 end
 
--- Short words most languages share, so little needs translating.
 local function status_words(): string
     return Text.get(if hooks.ready() then Text.AVAILABLE else Text.SIGNED_OUT)
+end
+
+local function blocked(): boolean
+    return not hooks.ready() and hooks.refusal() ~= nil
 end
 
 local function button_words(): string
     return if hooks.ready() then Text.get(Text.QUIT) else Text.start()
 end
 
--- The two rows hold a block each, a title in capitals and one figure a line ("~n~"; a row grows with its text; two
--- figures on a line wrapped mid-figure): the game day's rides, and the save's totals and records. Words from the
--- game's own texts. The row is plain text: "~b~" showed as "<b>".
+-- One figure a line ("~n~"): two on a line wrap mid-figure. Plain text: "~b~" shows as "<b>".
 local function block(title: string, lines: { string }): string
     return Text.capitals(title) .. "~n~" .. table.concat(lines, "~n~")
 end
@@ -215,7 +170,6 @@ local function live_restore()
     end
 end
 
--- Our icon in place of the protagonist's picture while our screen is up (an account, not a person).
 local function avatars_ours(on: boolean)
     local gameui = (vise :: any).gameui
     if gameui == nil or gameui.picture_bind == nil or app_icon == nil or app_icon == 0 then
@@ -229,7 +183,6 @@ local function avatars_ours(on: boolean)
     end
 end
 
--- Our words onto the Settings screen's labels before it is built, or the game's words back.
 local function set_screen_ours(on: boolean)
     if on then
         local phone = gameui_phone()
@@ -254,9 +207,9 @@ local function set_screen_ours(on: boolean)
         set_words(LBL_SECTION, Text.get(Text.STATUS))
         set_words(LBL_ROW2, button_words())
         avatars_ours(true)
-        Screen.show(true, hooks.ready())
+        Screen.show(true, hooks.ready(), blocked())
     elseif screen_ours then
-        Screen.show(false, hooks.ready())
+        Screen.show(false, hooks.ready(), false)
         live_restore()
         local phone = gameui_phone()
         if phone ~= nil and phone.label_rows ~= nil then
@@ -270,7 +223,6 @@ local function set_screen_ours(on: boolean)
     screen_ours = on
 end
 
--- A live field to new words: the label it does not show now gets them, then VISE puts that label into the field.
 local function live_set(label: number, alt: number, words: string): boolean
     local phone = gameui_phone()
     if phone == nil or phone.label_show == nil then
@@ -288,9 +240,7 @@ local function live_set(label: number, alt: number, words: string): boolean
     return false
 end
 
--- Closing the phone the way the player does: "back" out of our screen, then "back" on the home grid. The phone UI
--- reads its buttons natively; INPUT_GAME_MENU_CANCEL is its back (seen in game). The gap leaves one tick without
--- the press so the second one is a new press.
+-- The phone's back is INPUT_GAME_MENU_CANCEL; a tick without it makes the second press a new one.
 local BACK_ACTION = vise.joaat("INPUT_GAME_MENU_CANCEL")
 local BACK_GAP = 0.1
 local backs_left = 0
@@ -317,15 +267,12 @@ local function close_tick()
 end
 
 local focus_slot, focus_tile = -1, 0
--- VISE's own record of the focus, looked at every tick before our peek. VISE counts a launch only while the home still
--- takes input at the peek, and drops its focus otherwise (game_ui.cpp, phone_event_checked): opened from our tile, the
--- plain Settings screen then came (12-18, three times). So a launch is ours too when VISE had the focus on our tile
--- just before it; any other tile in between takes that away.
+-- VISE counts a launch only while the home takes input at the peek: a launch is ours too when its focus was on
+-- our tile just before.
 local FOCUS_KEPT = 0.5
 local focus_ours_at: number? = nil
 local focus_seen = "not asked"
 
--- The phone closed (by the player or by us): our words off, and a ready driver's shift starts.
 local function phone_closed()
     if close_wanted_at ~= nil then
         log(string.format("phone closed %.2f s after our back presses", U.clock - (close_wanted_at :: number)))
@@ -361,8 +308,7 @@ local function phone_tick()
     if not okp or not pending then
         return
     end
-    -- Launches counted at earlier peeks (the phone script's own) are old: our words were not in when the screen was
-    -- built (12-18: the plain Settings screen came from our tile twice; which of the two ways, these lines tell).
+    -- Launches counted at earlier peeks are old: our words were not in when the screen was built.
     local old = launches()
     if old > 0 then
         log(string.format("phone app: %d launch(es) counted before our peek", old))
@@ -398,14 +344,7 @@ local function phone_tick()
             log(string.format("phone app: VISE counted no launch, its focus was on our tile %.2f s before (%s)", ours_ago,
                 focus_seen))
         end
-        if hooks.locked() then
-            -- Locked: taken from the queue, so the Settings screen does not open.
-            call("UIEVENTS::EVENTS_UI_POP_MESSAGE", "u32->", PHONE_CHANNEL)
-            log("phone app: locked (" .. tostring(hooks.refusal()) .. ")")
-            return
-        end
-        -- Not popped: the phone opens the Settings screen for our tile. Our words go in first (the screen reads
-        -- them when it builds).
+        -- Not popped: the phone opens the Settings screen for our tile. Our words go in first (read when it builds).
         set_screen_ours(true)
         in_ours = true
         our_row = 0
@@ -424,16 +363,20 @@ local function phone_tick()
         -- A press in our screen: taken from the queue, so the Settings script does not act on it.
         call("UIEVENTS::EVENTS_UI_POP_MESSAGE", "u32->", PHONE_CHANNEL)
         log(string.format("our screen: press on row %d (%08X)", our_row, arg))
-        -- drawn into the phone (ober_screen) the screen has one button: any press is it
         if our_row == ROW_STATUS or Screen.available() then
+            local was = hooks.ready()
             hooks.toggle()
-            -- The open screen keeps the words it was built with; the live fields get the new ones. If that fails
-            -- the phone goes away instead, so the next open shows the new state.
-            Screen.show(true, hooks.ready())
-            local live = live_set(LBL_SUB, LBL_SUB_ALT, status_words())
-            live = live_set(LBL_ROW2, LBL_ROW2_ALT, button_words()) and live
-            if not live then
-                close_phone()
+            if hooks.ready() == was then
+                log("our screen: the press starts nothing (" .. tostring(hooks.refusal()) .. ")")
+            else
+                -- The open screen keeps the words it was built with: if the live fields fail
+                -- the phone goes away, so the next open is right.
+                Screen.show(true, hooks.ready(), blocked())
+                local live = live_set(LBL_SUB, LBL_SUB_ALT, status_words())
+                live = live_set(LBL_ROW2, LBL_ROW2_ALT, button_words()) and live
+                if not live then
+                    close_phone()
+                end
             end
         end
 
@@ -446,7 +389,6 @@ function M.tick()
     if not app_asked then
         setup_app()
     end
-    lock_tick()
     focus_tick()
     phone_tick()
     close_tick()

@@ -1,6 +1,5 @@
 --!strict
--- The cab at a petrol pump: the game's own "refuel" takes the button an offer is accepted with, the offer kept only
--- Decline and accepted itself (12-16, 4 m from the pump). No native tells of it, so the pump itself is looked for.
+-- At a petrol pump the game's "refuel" takes the accept button; no native tells of it, so the pump is looked for.
 
 local U = require("ober_util")
 local Doors = require("ober_doors")
@@ -15,7 +14,6 @@ local MODELS = {
     ["21CBA98B08AC645F"] = true, ["C3A5C99056006201"] = true, ["7B264D1A2B57EC04"] = true,
 } :: { [string]: boolean }
 local NEAR = 6
--- A cab rolling past is not filled up.
 local STANDS = 1.5
 local LOOK_EVERY = 0.5
 

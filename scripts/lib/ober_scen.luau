@@ -1,8 +1,6 @@
 --!strict
--- The game's scenarios for a fare on foot: a type loaded ahead of its start (started unloaded, the game takes 5-7 s
--- and the fare stands about), the nearest free point of the map, and whether one runs.
--- 1.0.2.1, read from the handlers: _REQUEST_SCENARIO_TYPE_FOR_PED h,u32,i32,i32->i32 (ped, type, the parts to load as
--- bits, condition; the request's id, 0 refused), _HAS_SCENARIO_TYPE_LOADED and _REMOVE_SCENARIO_ASSET take that id.
+-- The game's scenarios for a fare on foot: a type loaded ahead of its start, the nearest free point of the map, and
+-- whether one runs.
 local U = require("ober_util")
 local Peds = require("ober_peds")
 local call, log, exists, position, distance = U.call, U.log, U.exists, U.position, U.distance
@@ -11,8 +9,7 @@ local M = {}
 
 type Point = { x: number, y: number, z: number }
 type Request = { ped: string, scenario: number, id: number, at: number, loaded: number? }
--- Actions of one posture fit the same spot: which of them a fare does there is drawn anew each time (user 12-16: at a place one
--- knows it must not be the same every time). `idle`: types that only stand or lean, drawn away from, never drawn.
+-- Actions of one posture fit the same spot. `idle`: types that only stand or lean, drawn away from, never drawn.
 type Posture = { does: { number }, idle: { number } }
 local POSTURES: { Posture } = {
     -- stand: smoke, cellphone, drink, drink_cellphone, eat_handheldfood
@@ -58,12 +55,10 @@ function M.on_foot(scenario: number): boolean
     return false
 end
 
--- Something to do standing, anywhere.
 function M.standing(not_this: number?): number
     return M.like(POSTURES[1].idle[1], not_this)
 end
 
--- An action of the same posture as `scenario`, other than `not_this`; itself when it has no kin.
 function M.like(scenario: number, not_this: number?): number
     for _, p in POSTURES do
         if table.find(p.does, scenario) ~= nil or table.find(p.idle, scenario) ~= nil then
@@ -143,8 +138,7 @@ function M.here(ped: string, scenario: number, heading: number): boolean
     return ok
 end
 
--- On the spot itself and facing as it does (radians): the game takes the last steps and the turn. It needs 5-7 s; given
--- up after 5 it looked refused (12-14), and `here` in its place kept the way the fare came: leaning with no railing.
+-- The game takes the last steps and the turn (heading in radians); it needs some seconds to start.
 function M.at(ped: string, scenario: number, s: Point, heading: number): boolean
     call("TASK::CLEAR_PED_TASKS_IMMEDIATELY", "h,b,b->", ped, false, false)
     local ok = call("TASK::TASK_START_SCENARIO_AT_POSITION", "h,u32,v3,f32,i32,b,b,u32,f32,b->", ped, scenario, s.x, s.y,
@@ -153,9 +147,7 @@ function M.at(ped: string, scenario: number, s: Point, heading: number): boolean
     return ok
 end
 
--- Whether someone else stands at a spot: the game's own people use the same points. Anyone on their feet counts, the
--- game's script people and the player too (until 12-18 only passers-by, asked for within 1 m of the spot's point: that
--- lies on the ground, a body's place a metre over it).
+-- The game's own people use the same points; anyone on their feet counts. A spot's point lies on the ground.
 local ROOM, LOOK, LEVEL = 1.0, 3, 2
 function M.taken(ped: string, s: Point): boolean
     for _, o in Peds.scan(s.x, s.y, s.z + 1, LOOK, Peds.PED_TYPE).handles do
@@ -171,8 +163,7 @@ function M.taken(ped: string, s: Point): boolean
     return false
 end
 
--- The game picks the free point nearest to `p` that suits this ped, walks them there and starts it; nothing is
--- reported when it has none (the ped then just stands).
+-- Nothing is reported when the game has no point: the ped then just stands.
 function M.nearest(ped: string, p: Point, radius: number): boolean
     local ok = call("TASK::TASK_USE_NEAREST_SCENARIO_TO_COORD", "h,v3,f32,i32,b,b,b,b->", ped, p.x, p.y, p.z, radius, -1,
         false, false, false, false)

@@ -1,7 +1,5 @@
 --!strict
--- The driver and the cab: at the wheel, getting in or out, or out of it and for how long. VISE's current_vehicle names
--- the car from the first step towards it to the last out of it (GET_VEHICLE_PED_IS_USING): by that an offer ran on
--- unseen and accepted itself while the player climbed in.
+-- The driver and the cab. VISE's current_vehicle names the car from the first step towards it, so sitting is read here.
 
 local H = require("vise_helpers")
 local U = require("ober_util")
@@ -9,21 +7,17 @@ local call = U.call
 
 local M = {}
 
--- Sitting, so able to drive and to answer.
 M.sits = false
--- In the cab, also while sitting down or getting up.
 M.inside = false
--- Out of it, seconds; stands still while they get in.
 M.out = 0
 
 -- The seat reads empty for single frames (a bump); a short sit between two climbs is none.
 local LOST, SETTLED = 0.15, 0.3
--- On some bikes nobody is ever reported sitting; nobody takes this long to get up.
+-- On some bikes nobody is ever reported sitting.
 local NEVER_SITS = 3
 
 local steady, silent = 0, 0
 
--- `cab`: the shift's car; without a shift any car the player has the wheel of.
 function M.tick(cab: string?, dt: number)
     local ped = H.player_ped()
     local veh = if ped ~= nil then H.current_vehicle(ped) else nil

@@ -13,7 +13,7 @@ local function warp_only(veh: string, seat: number): boolean
     return ok and yes == true
 end
 
--- Passenger seats (seats 0..n-1), nil when the game does not say. A seat a vehicle lacks reads as free.
+-- A seat the vehicle lacks reads as free.
 function M.seats(veh: string): number?
     local ok, n = native("VEHICLE::GET_VEHICLE_MAX_NUMBER_OF_PASSENGERS", "h->i32", veh)
     return if ok and type(n) == "number" and n >= 0 and n <= 16 then n else nil
@@ -29,12 +29,11 @@ function M.is_bike(veh: string): boolean
     return (okb and bike == true) or (okq and quad == true)
 end
 
--- Classes Ober refuses, as GET_VEHICLE_CLASS gives them: 18 emergency (police, FBI, ambulance, fire), 19 military.
+-- GET_VEHICLE_CLASS 18 emergency, 19 military.
 M.BLOCKED_CLASSES = { [18] = "emergency", [19] = "military" } :: { [number]: string }
 local NOT_ROAD = { "VEHICLE::IS_THIS_MODEL_A_BOAT", "VEHICLE::_IS_THIS_MODEL_A_JETSKI", "VEHICLE::IS_THIS_MODEL_A_HELI",
     "VEHICLE::IS_THIS_MODEL_A_PLANE", "VEHICLE::IS_THIS_MODEL_A_TRAIN" }
 
--- Why `veh` cannot carry a fare ("vehicle" or "seat"), or nil; and a line for the log.
 function M.refused(veh: string): (string?, string)
     local okm, model = native("ENTITY::GET_ENTITY_MODEL", "h->u64", veh)
     local okc, class = native("VEHICLE::GET_VEHICLE_CLASS", "h->i32", veh)
@@ -53,7 +52,7 @@ function M.refused(veh: string): (string?, string)
         tostring(if okc then class else "?"), tostring(if okl then law else "?"), tostring(seats),
         if #warps > 0 then table.concat(warps, ",") else "none", tostring(if okd then doors else "?"),
         tostring(M.is_bike(veh)))
-    -- A police car is an ordinary model in a police variant (a police Lowline read class 1, a sedan).
+    -- A police car is an ordinary model in a police variant: its class is the base model's.
     if okl and law == true then
         return "vehicle", info
     end
@@ -77,9 +76,7 @@ function M.refused(veh: string): (string?, string)
     return "seat", info
 end
 
--- Seats fares could not reach, per model, for this session (kept across game starts until 12-18): a coupe's rear
--- seats read as there and free (its passenger count read 5), yet nobody gets to them. A seat counts after two misses
--- and is forgiven when a fare sits in it.
+-- A coupe's rear seats read as there and free, yet nobody reaches them: a seat counts as out after two misses.
 local misses: { [string]: { [string]: number } } = {}
 pcall(vise.storage.remove, "ober_seat_misses")
 local entering: { [string]: number } = {}
@@ -94,19 +91,14 @@ local function unreachable(model: string?, seat: number): boolean
     return m ~= nil and (m[tostring(seat)] or 0) >= 2
 end
 
--- The free seats a fare can try, in `order` (their side's rear seat first, the front seat last). Seats past the
--- passenger count and seats fares never reach in this model are left out (all of them if nothing else is left).
--- Doors count bonnet and boot (a coupe reads 4): with 4 or fewer the rear is reached only through the front door,
--- so the front seat comes first. Vans with CARGO_SEATS or fewer too: their rear seats sit in the load space, often
--- without a door on the fare's side; with more it is a people carrier (a van taxi), whose fares sit in the rear.
+-- Doors count bonnet and boot: with 4 or fewer the rear is reached through the front door.
+-- Vans up to CARGO_SEATS have their rear seats in the load space.
 local CLASS_VAN, CARGO_SEATS = 12, 3
 local function two_door(veh: string): boolean
     local okd, doors = native("VEHICLE::GET_NUMBER_OF_VEHICLE_DOORS", "h->i32", veh)
     return okd and type(doors) == "number" and doors <= 4
 end
 
--- The side of the cab a fare gets in on for a seat: 0 front right, 1 rear left, 2 rear right; a two-door has only the
--- front right door for them.
 function M.side_of_seat(veh: string, seat: number): string?
     if seat < 0 or seat > 2 then
         return nil
@@ -134,12 +126,10 @@ function M.free_seats(veh: string, order: { number }): { number }
     return if #out > 0 then out else skipped
 end
 
--- The seat a fare was sent to; then whether they got stuck or sat down.
 function M.entering(veh: string, seat: number)
     entering[veh] = seat
 end
 
--- `count` 2: the fare stood at the car and could not get in, which rules the seat out at once.
 function M.stuck(veh: string, count: number?)
     local model, seat = model_key(veh), entering[veh]
     if model == nil or seat == nil then

@@ -1,13 +1,6 @@
 --!strict
--- Loose objects in a fare's planned walk (bins, bikes, chairs, crates): the nav mesh holds none of them, so the
--- game's path runs straight through them and the fare gets caught (one walked into bins in a driveway for 21 s,
--- 12-14). Each one the path runs through is entered as a nav mesh blocking object, as the game's own scripts do, and
--- the walk is asked again: it goes round them, or there is no way past.
--- Only what the path crosses: fences, walls and planters beside it are in the nav mesh already, and blocking whatever
--- stood near the path shut side passages (12-15: every way to the back of a house closed, the fare stood by the cab).
--- 1.0.2.1: ADD_NAVMESH_BLOCKING_OBJECT v3,v3,f32,u64,i32->i32 (centre, size, heading, an unread slot, flags; a
--- handle), REMOVE_NAVMESH_BLOCKING_OBJECT takes a pointer to the handle (the game's scripts pass the variable's
--- address after DOES_..._EXIST on its value).
+-- Loose objects in a fare's planned walk: the nav mesh holds none of them, so each one the path runs through is
+-- blocked and the walk asked again. Only what it crosses: blocking what stands beside it shut side passages.
 
 local U = require("ober_util")
 local Doors = require("ober_doors")
@@ -17,34 +10,24 @@ local call, log, position = U.call, U.log, U.position
 local M = {}
 
 type Point = { x: number, y: number, z: number }
--- A block square to the axes (centre, size).
 type Piece = { x: number, y: number, z: number, w: number, l: number, h: number }
 export type Box = { pieces: { Piece }, what: string }
 type Held = { handles: { number }, t: number, hold: number }
 
--- The path's line this wide to each side is where a walker's body goes.
 local CORRIDOR = 0.3
--- Objects asked for in circles of SAMPLE_R every SAMPLE_GAP along the path (wide enough for an object of side BIG
--- whose footprint reaches the path between two circles). Lower than LOW: stepped over; a side over BIG: a building
--- part the nav mesh already has.
+-- Lower than LOW: stepped over; a side over BIG: a building part the nav mesh already has.
 local SAMPLE_GAP, SAMPLE_R = 3, 4.5
 local LOW, BIG = 0.35, 4
--- Nothing this near the walk's goal is blocked: a lot's spot is often the object itself (a fare's walk to a rocking
--- chair's spot was shut by the chair, 12-15), and a door's frame stands at the doorway.
+-- Nothing this near the goal is blocked: a lot's spot is often the object itself, and a door's frame stands there.
 local GOAL_KEEP = 1.5
--- An object counts when it stands no higher than this over the path's ground (a walker's height).
 local ABOVE = 2
 local MARGIN = 0.15
--- A long object is blocked as up to this many pieces along its length, each square to the axes (a heading's unit
--- for the native is not known); one box for a long bench turned 45 deg covered twice its ground.
+-- Pieces square to the axes: the native's heading unit is not known.
 local MOST_PIECES = 4
 local MOST_OBJECTS, MOST_BLOCKS = 200, 24
--- Blocks every kind of path (as BLOCKING_OBJECT_ALLPATHS of GTA V's scripts).
+-- BLOCKING_OBJECT_ALLPATHS: blocks every kind of path.
 local FLAGS = 7
--- A fare's blocks go with its walk, at the latest after this long.
 local HOLD_SECONDS = 180
--- The walks at a pickup are planned before the fare is made, as the cab comes near: their blocks are held until the
--- fare sits in the cab (owners "pickup ..."), at the latest after this long.
 M.PICKUP_HOLD = 600
 local NAMED = 4
 
@@ -87,7 +70,6 @@ local function inside(p: Point, q: { Point }): boolean
     return true
 end
 
--- How near the path's segment a..b comes to the footprint q (0 when it runs through it).
 local function to_footprint(a: Point, b: Point, q: { Point }): number
     if inside(a, q) or inside(b, q) then
         return 0
@@ -104,8 +86,6 @@ local function flag(name: string, ent: string): string
     return if not ok then "?" elseif v == true then "y" else "n"
 end
 
--- The object as blocks when the path runs through its footprint, else nil (not a free-standing object, too low or
--- too big, beside the path, above or below it).
 local function box_of(ent: string, points: { Point }): Box?
     local oko, obj = call("ENTITY::IS_ENTITY_AN_OBJECT", "h->b", ent)
     if not (oko and obj) then
@@ -132,7 +112,6 @@ local function box_of(ent: string, points: { Point }): Box?
     if h < LOW or w <= 0 or l <= 0 or math.max(w, l) > BIG then
         return nil
     end
-    -- cheap first: the object's origin near enough the path for its footprint to reach the corridor
     local q0 = p :: Point
     local reach = math.sqrt(math.max(-s[1], s[4]) ^ 2 + math.max(-s[2], s[5]) ^ 2) + CORRIDOR
     local near = false
@@ -172,7 +151,6 @@ local function box_of(ent: string, points: { Point }): Box?
             return nil
         end
     end
-    -- pieces along the long side, each square to the axes
     local ux, uy = c2.x - c1.x, c2.y - c1.y
     local vx, vy = c4.x - c1.x, c4.y - c1.y
     local lu, lv = math.sqrt(ux * ux + uy * uy), math.sqrt(vx * vx + vy * vy)
@@ -193,14 +171,11 @@ local function box_of(ent: string, points: { Point }): Box?
             h = h,
         })
     end
-    -- static/dynamic said "static" for bin bags and bushes alike (12-15); physics and collision under test
     return { pieces = pieces, what = string.format("%s %.1fx%.1fx%.1f physics %s collision off %s", tostring(model), w, l,
         h, flag("ENTITY::DOES_ENTITY_HAVE_PHYSICS", ent), flag("ENTITY::GET_ENTITY_COLLISION_DISABLED", ent)) }
 end
 
--- The objects a walk along `points` runs through.
--- A loose object standing where a body is to stand (crates on a spot, a bin, a grill: no action ever starts there), by its
--- model. Up to TALL: one stands under a parasol, not in it.
+-- No action ever starts where a loose object stands. Up to TALL: one stands under a parasol, not in it.
 local TALL = 1.7
 function M.stands_on(p: Point): string?
     for _, ent in Doors.objects(p, 3) do
@@ -254,7 +229,6 @@ function M.along(points: { Point }): { Box }
     return boxes
 end
 
--- Blocks the boxes for `owner`'s walk; how many objects were blocked.
 function M.block(owner: string, boxes: { Box }, hold: number?): number
     local h = held[owner]
     if h == nil then
@@ -283,8 +257,6 @@ function M.block(owner: string, boxes: { Box }, hold: number?): number
     return added
 end
 
--- Looks along a planned walk and blocks the objects it runs through for `owner`; true when some were blocked (the
--- walk is then asked again: it goes round them, or finds no way where they close it).
 function M.look(owner: string, what: string, points: { Point }, hold: number?): boolean
     local boxes = M.along(points)
     local added = if #boxes > 0 then M.block(owner, boxes, hold) else 0
@@ -320,7 +292,6 @@ function M.release(owner: string)
     held[owner] = nil
 end
 
--- Releases the blocks of every owner `keep` no longer has, and of any held too long.
 function M.prune(keep: (string) -> boolean)
     for owner, h in held do
         if not keep(owner) or U.clock - h.t > h.hold then

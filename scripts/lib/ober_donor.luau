@@ -1,7 +1,6 @@
 --!strict
--- An outfit source kept on hand: a spawned fare stays invisible until it copies the outfit of a ped of its model,
--- and at a lonely pickup (a house up a hill) nobody was within 120 m. So during a shift the nearest passer-by around the
--- cab (on foot or at a wheel) is held as a mission entity until a fare has used them.
+-- An outfit donor held during a shift: a spawned fare stays invisible until it copies the outfit of a ped of its
+-- model, and at a lonely pickup nobody may be near.
 
 local U = require("ober_util")
 local Peds = require("ober_peds")
@@ -15,7 +14,6 @@ local held: string? = nil
 local wait = 0
 local SCAN_EVERY, RANGE = 3, 250
 
--- During a shift: hold someone if nobody is held.
 function M.tick(here: Point, dt: number)
     if held ~= nil and not exists(held) then
         log("outfit donor gone")
@@ -38,7 +36,6 @@ function M.tick(here: Point, dt: number)
     log("outfit donor held, model " .. tostring(model_of(ped)))
 end
 
--- The held donor, if any.
 function M.get(): string?
     if held ~= nil and exists(held) then
         return held
@@ -46,8 +43,6 @@ function M.get(): string?
     return nil
 end
 
--- Lets the donor go back to the street (after its outfit was copied, at shift end); with `ped`, only if it is the
--- donor.
 function M.release(ped: string?)
     local h = held
     if h == nil or (ped ~= nil and ped ~= h) then

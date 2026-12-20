@@ -1,6 +1,5 @@
 --!strict
--- Fares on foot: to the door after the ride, out of a house's door to the kerb at a pickup. The game's own walk
--- along the nav mesh (round fences and walls) needs VISE's sbuf argument; without it a straight walk.
+-- Fares on foot. The game's walk along the nav mesh needs VISE's sbuf argument; without it a straight walk.
 
 local U = require("ober_util")
 local call, log, distance, position = U.call, U.log, U.distance, U.position
@@ -27,28 +26,22 @@ type Walk = {
 
 local walks: { [string]: Walk } = {}
 local nav_ok = true
--- No step closer and standing still for this long: stuck (a locked gate, a wall the straight walk ran into). A ped
--- going round the cab is not closer but moving (a fare brushed the cab and its door walk was given up, 12-14).
+-- Stuck: no step closer and standing still this long. A ped going round the cab is not closer but moving.
 local STALL_SECONDS = 5
 local STILL_MOVE = 0.5
--- After a walk was asked again: longer, as peds in the way move on (a fare held up by people at a mall's doors was
--- given up after 5 s, 12-14); one more ask once it got AGAIN_GAIN closer.
+-- Longer once asked again: people in the way move on.
 local STALL_ASKED = 10
 local AGAIN_GAIN = 2
 local NOROUTE_SECONDS = 1
 local THERE_RISE = 3
 
--- TASK_FOLLOW_NAV_MESH_TO_COORD takes a script struct (fields 16-byte aligned after an 8-byte header; impl
--- 0x56DCF50 reads the target with vmovaps). Fields and defaults as the game's scripts fill them: +0x08 target,
--- +0x18 move blend ratio, +0x20 timeout ms (0 aborts), +0x24 stop radius, +0x28 flags, +0x2C and +0x58 headings
--- (40000 = none), +0x34 and +0x5C entity handles, +0x48 look-at point, +0x70 a pointer.
 local function dist3(a: Point, b: Point): number
     local dz = a.z - b.z
     local h = distance(a, b)
     return math.sqrt(h * h + dz * dz)
 end
 
--- Timeout -1 as the game's scripts give it: a timeout that runs out puts the ped onto the target (into the wall).
+-- Timeout -1: one that runs out puts the ped onto the target. Headings 40000: none, as the game's scripts give it.
 local function nav(ped: string, p: Point, radius: number, pace: number): boolean
     local b = buffer.create(0x80)
     buffer.writef32(b, 0x08, p.x)
@@ -63,8 +56,7 @@ local function nav(ped: string, p: Point, radius: number, pace: number): boolean
     return ok
 end
 
--- TASK_GO_STRAIGHT_TO_COORD takes a packed struct over ten cells (VISE docs, re-deep 5.3): coord, walk speed and
--- timeout in one cell, stop at the end, slide distance, heading.
+-- A packed struct over ten cells: coord, walk speed and timeout in one cell, stop at the end, slide distance, heading.
 function M.straight(ped: string, p: Point, ms: number): boolean
     local b = buffer.create(80)
     buffer.writef32(b, 0x00, p.x)
@@ -83,13 +75,12 @@ function M.straight(ped: string, p: Point, ms: number): boolean
     return ok
 end
 
--- Sends a ped to a point at walking pace (`straight`: no nav mesh); `M.tick` says when they are there. False when no
--- walk could be given. With `rise` the ped is there only within that height of the point, and progress counts in
--- 3D (a walk down from an upper floor starts right above the point). `pace`: 1 a walk (default), 2 a run.
-function M.start(ped: string, to: Point, radius: number, straight: boolean?, rise: number?, pace: number?): boolean
+-- With `rise` progress counts in 3D: a walk down from an upper floor starts right above the point. With `way`, the
+-- length of the path planned for it, the walk's time goes by that and not by the straight line.
+function M.start(ped: string, to: Point, radius: number, straight: boolean?, rise: number?, pace: number?, way: number?): boolean
     local from = position(ped)
     local d = if from ~= nil then (if rise ~= nil then dist3(from, to) else distance(from, to)) else 20
-    local limit = 10 + d * 2
+    local limit = 10 + math.max(d, way or 0) * 2
     local ms = math.floor(limit * 1000)
     local ok = false
     local by_nav = false
@@ -112,8 +103,6 @@ function M.start(ped: string, to: Point, radius: number, straight: boolean?, ris
     return ok
 end
 
--- "walking", "there" or "stuck" (no closer for a while, or out of time); "none" without a walk. With "stuck", whether
--- it was a nav mesh walk.
 function M.tick(ped: string, dt: number): (string, boolean)
     local w = walks[ped]
     if w == nil then
@@ -177,9 +166,7 @@ function M.forget(ped: string)
     walks[ped] = nil
 end
 
--- Where a ped stands outside a door: the nearest walkable spot off the interior (the door of the map data is its
--- frame), close to the door and at its height, searched at the door and a few steps out toward `outside` (where the
--- fare is); nil when there is none, and then what the searches found.
+-- The map data's door is its frame: outside is the nearest walkable spot off the interior.
 local DOOR_NEAR = 4
 local DOOR_STEPS = { 0, 1.5, 3 }
 function M.door_spot(door: Point, outside: Point?): (Point?, string)

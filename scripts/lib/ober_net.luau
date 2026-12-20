@@ -1,9 +1,6 @@
 --!strict
--- The net under a fare whose way ended short: the door stays shut, no walk leads to it. They never stand in a doorway:
--- aside (a few metres back the way they came), a while on the phone (the door tried again meanwhile), then something
--- to do at the nearest free scenario point of the map, at last off as a pedestrian (user 12-16).
--- Every fall is kept for the one who makes the drop points: a "NET" line in the log with the state of the door, and
--- the same in the storage (`ober_net`, by the door's or stop's position), since the log goes at the next start.
+-- The net under a fare whose way ended short: aside, the phone, a scenario point, then off as a pedestrian.
+-- Every fall goes into the storage too, since the log is gone at the next start.
 local U = require("ober_util")
 local Walk = require("ober_walk")
 local Doors = require("ober_doors")
@@ -20,7 +17,7 @@ type Fall = { n: number, why: string, facts: string, ended: string }
 local ASIDE_LIMIT = 10
 local PHONE_LO, PHONE_HI = 8, 14
 local DOOR_EVERY, DOOR_TRIES = 1, 2
--- The player this near for this long: the fare is in their way and goes on.
+-- The player this near this long: the fare is in their way.
 local CLOSE, CLOSE_SECONDS = 1.8, 1.5
 local ACTIVITY_RANGE, ACTIVITY_LIMIT, STILL_SECONDS = 30, 40, 4
 local PUT_AWAY = 4
@@ -56,13 +53,11 @@ local function keep(n: Net, ended: string)
     pcall(vise.storage.set, KEY, list)
 end
 
--- How a fall ended, in the log and the storage.
 function M.ended(n: Net, how: string)
     log(string.format("NET end: %s after %.0f s (%s)", how, n.t, n.key))
     keep(n, how)
 end
 
--- Where to wait clear of the door: `back` metres back along the walk that led to it, not down its stairs.
 function M.aside(path: { Point }?, door: Point, back: number): Point?
     if path == nil or #path < 2 then
         return nil
@@ -93,7 +88,6 @@ local function take_phone(ped: string, n: Net)
     Scen.here(ped, Scen.PHONE, n.facing)
 end
 
--- `at`: the door (or the stop) the point is known by; `aside`: where they step to first, when a door is to be kept free.
 function M.begin(ped: string, why: string, at: Point, door: string?, aside: Point?, facing: number, player: Point?): Net
     local n: Net = { key = string.format("%.1f,%.1f", at.x, at.y), why = why, facts = "", step = "", t = 0, st = 0,
         phone = math.random(PHONE_LO, PHONE_HI), facing = facing, door = door, door_t = 0,
@@ -118,7 +112,6 @@ function M.hour(): number
     return if ok and type(h) == "number" then h else 0
 end
 
--- Pushed: on at once.
 function M.nudge(n: Net)
     n.near = CLOSE_SECONDS
 end
@@ -128,7 +121,6 @@ local function to_activity(ped: string, n: Net)
     call("TASK::CLEAR_PED_TASKS", "h,b->", ped, false)
 end
 
--- "stay", "door" (it opens now: go in), or "walk off" (nothing to do here).
 function M.tick(ped: string, n: Net, fp: Point, dt: number, player: Point?): string
     n.t += dt
     n.st += dt
@@ -166,7 +158,6 @@ function M.tick(ped: string, n: Net, fp: Point, dt: number, player: Point?): str
         end
         return "stay"
     end
-    -- activity: on the way to a point, or at it
     local running, how = Scen.running(ped)
     if running then
         if not n.on then
