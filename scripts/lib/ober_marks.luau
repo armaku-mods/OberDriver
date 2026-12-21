@@ -19,11 +19,9 @@ M.NAME_DEST = 0xDCA49336
 M.NAME_CAB = 0x013C62B2
 
 -- Turn indicators follow a route in slot 0 only; missions route there too, so on a mission ours is forgotten,
--- not stopped.
+-- not stopped. The compass distance also reads the player's destination component, so the route is requested
+-- on our blip (MAP::_PLAYER_ADD_ROUTE_TO_BLIP) instead of through VISE::_START_GPS_ROUTE.
 local SLOT = 0
-local COLOR_OBJECTIVE = 0x0490DEB3
-local ROUTE_FLAGS = 0
-local NO_ENTITY = string.rep("\0", 16)
 local REROUTE_M = 15
 local REROUTE_EVERY = 3
 
@@ -38,10 +36,12 @@ local blip: number? = nil
 local blip_style = 0
 local blip_label: number? = nil
 local routed: Point? = nil
+local own_waypoint = false
 local left_over = false
 local since_route = 0
 local route_ok = true
--- The player's waypoint takes slot 0 and removing it drops our route: while it is set ours is only remembered.
+-- Our route lives in the player's destination component. Only take it when the player has no waypoint,
+-- and only clear a waypoint that is still at our target (not one the player set elsewhere).
 -- No tick comes while the map is open, so after every stand-still the route is started again.
 local WAYPOINT_CHECK_EVERY = 1
 local since_check = 0
@@ -108,9 +108,22 @@ local function remove_blip()
     blip_label = nil
 end
 
+local function near_waypoint(p: Point): boolean
+    local okc, x, y, z = call("MAP::_GET_WAYPOINT_COORDS", "->v3")
+    return okc and type(x) == "number" and distance({ x = x, y = y, z = z }, p) < 5
+end
+
 local function stop_route()
     if routed ~= nil then
-        if not waypoint then
+        if own_waypoint then
+            local okw, active = call("MAP::IS_WAYPOINT_ACTIVE", "->b")
+            if okw and active == true and near_waypoint(routed :: Point) then
+                call("MAP::SET_WAYPOINT_OFF", "->")
+            elseif not waypoint then
+                call("PATH::_STOP_ROUTE_IN_GPS_SLOT", "i32->", SLOT)
+            end
+            own_waypoint = false
+        elseif not waypoint then
             call("PATH::_STOP_ROUTE_IN_GPS_SLOT", "i32->", SLOT)
         end
         routed = nil
@@ -125,20 +138,20 @@ local function route(p: Point)
         routed = p
         return
     end
+    if blip == nil then
+        return
+    end
     -- Stopped first: a new route in the slot may leave the old one's end mark on the minimap.
     if routed ~= nil and distance(routed :: Point, p) > 1 then
         stop_route()
     end
-    local ok, started = call("VISE::_START_GPS_ROUTE", "i32,u32,u32,v3,h->i32", SLOT, COLOR_OBJECTIVE, ROUTE_FLAGS,
-        p.x, p.y, p.z, NO_ENTITY)
+    local ok = call("MAP::_PLAYER_ADD_ROUTE_TO_BLIP", "i32,i32->", 0, blip :: number)
     if not ok then
         route_ok = false
-        log("no route: VISE::_START_GPS_ROUTE unavailable")
+        log("no route: MAP::_PLAYER_ADD_ROUTE_TO_BLIP unavailable")
         return
     end
-    if started ~= 1 then
-        log(string.format("route to %.1f %.1f refused", p.x, p.y))
-    end
+    own_waypoint = true
     routed = p
     since_route = 0
 end
@@ -152,6 +165,9 @@ local function watch_waypoint(dt: number)
     since_check = 0
     local okw, w = call("MAP::IS_WAYPOINT_ACTIVE", "->b")
     local on = okw and w == true
+    if on and own_waypoint and routed ~= nil and near_waypoint(routed :: Point) then
+        on = false
+    end
     if on ~= waypoint then
         waypoint = on
         local okh, has = call("PATH::_HAS_ROUTE_IN_GPS_SLOT", "i32->b", SLOT)
@@ -261,6 +277,7 @@ end
 -- A save was loaded: the old world's blips and route went with it, and their numbers may be the new world's.
 function M.forget()
     second, blip, blip_label, routed = nil, nil, nil, nil
+    own_waypoint = false
     ride, cab = nil, nil
 end
 
