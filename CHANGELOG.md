@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.5.1
+
+New
+- The app's Winning Streak card is now your average speed. It counts every finished ride from the moment the fare sits to the stop, waiting at lights included.
+
+Changes
+- Needs VISE 0.9.5 or newer.
+
+Fixes
+- Fares only use real, free seats. Without one no shift starts, and a running shift ends.
+- A fare who reaches your car while you refuel waits at the door and gets in afterwards.
+- Accepting a ride is no longer overridden by other prompts, such as eating.
+- The app could stay on the phone over another screen.
+- The app's splash screen is shorter and takes no input while it shows.
+- The driver thanks only for a real tip.
+
 ## 0.5.0
 
 New

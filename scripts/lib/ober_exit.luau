@@ -15,7 +15,6 @@ type Slide = { cab: string, seat: number, from: number, t: number }
 M.SHARE = { [0] = 0.3, [1] = 0.7, [2] = 0.95 } :: { [number]: number }
 local SECONDS = 5
 local ASIDE, ALONG = 1.5, 0.4
-local NAMES = { [1] = "left", [2] = "right" }
 
 local slides: { [string]: Slide } = {}
 
@@ -29,15 +28,17 @@ local function leave(fare: string, cab: string)
 end
 
 local function other_seat(cab: string, seat: number?, goal: Point): number?
-    if (seat ~= 1 and seat ~= 2) or Cabs.side_of_seat(cab, 1) ~= "left" then
+    local mine = if seat ~= nil and seat ~= 0 then Cabs.side_of_seat(cab, seat) else nil
+    if mine == nil then
         return nil
     end
     local at = Board.seen_from(cab, goal)
     if at == nil or math.abs(at.r) < math.max(ASIDE, ALONG * math.abs(at.f)) then
         return nil
     end
-    local wanted = if at.r < 0 then 1 else 2
-    if wanted == seat then
+    local side = if at.r < 0 then "left" else "right"
+    local wanted = if side ~= mine then Cabs.rear_seat(cab, side) else nil
+    if wanted == nil then
         return nil
     end
     local ok, free = call("VEHICLE::IS_VEHICLE_SEAT_FREE", "h,i32->b", cab, wanted)
@@ -51,7 +52,7 @@ function M.start(fare: string, cab: string, goal: Point?, traffic: number?)
     if over ~= nil then
         local share = M.SHARE[traffic or 1] or M.SHARE[1]
         local does = math.random() < share
-        log(string.format("the goal is on the cab's %s, the fare sits on the other side: %s (traffic %d)", NAMES[over],
+        log(string.format("the goal is on the cab's %s, the fare sits on the other side: %s (traffic %d)", Cabs.side_of_seat(cab, over) or "?",
             if does then "slides over" else "gets out there", traffic or 1))
         if does then
             call("TASK::TASK_SHUFFLE_TO_NEXT_VEHICLE_SEAT", "h,h,i32->", fare, cab, over)

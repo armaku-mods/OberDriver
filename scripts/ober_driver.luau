@@ -48,15 +48,18 @@ local function refusal(): string?
     if on_mission() then
         return Text.get(Text.UNAVAILABLE_NOW)
     end
-    local why, info = Cabs.refused(veh)
+    local why = Cabs.refused(veh)
     if veh ~= logged_vehicle then
         logged_vehicle = veh
-        log("vehicle: " .. info)
+        local car, seats = Cabs.describe(veh)
+        log("vehicle: " .. car)
+        log("seats: " .. seats)
     end
     if why == nil then
         return nil
     end
-    return Text.get(Text.UNAVAILABLE_NOW)
+    -- no seat a fare can take: said in the game's own words
+    return Text.get(if why == "seat" then Text.NO_SEATS else Text.UNAVAILABLE_NOW)
 end
 
 local SAID_MS = 4000
@@ -137,7 +140,8 @@ local function seat_tick(dt: number)
     end
     local seconds, metres = Ride.patience()
     local ped = H.player_ped()
-    local at, car = if ped ~= nil then U.position(ped) else nil, if cab ~= nil then U.position(cab) else nil
+    -- a cab that is no more has no place to be far from (its handle reads as the map's origin): `Ride` ends that shift
+    local at, car = if ped ~= nil then U.position(ped) else nil, if cab ~= nil and U.exists(cab) then U.position(cab) else nil
     local far = if at ~= nil and car ~= nil then U.distance(at, car) else 0
     if Seat.out > seconds or far > metres then
         local why = string.format("%.0f s out of the car, %.0f m from it", Seat.out, far)
@@ -160,26 +164,42 @@ end
 -- A save load moves the player a tick before the game ends its scripts and is reported only after:
 -- a player suddenly elsewhere is waited on.
 local JUMP_ANY, JUMP_CAB, JUMP_WAIT = 200, 20, 5
-local last_at: { x: number, y: number, z: number }? = nil
+type Place = { x: number, y: number, z: number }
+local last_at: Place? = nil
+local last_cab: string? = nil
+local last_car: Place? = nil
 local sat = false
 local jump_until: number? = nil
 
-local function jumped(): number?
+-- A load can take the cab first and leave the driver where they stand: the place of a cab that is no more reads as
+-- the map's origin.
+local function jumped(): string?
     local ped = H.player_ped()
     local at = if ped ~= nil then U.position(ped) else nil
     local before = last_at
     last_at = at
+    local cab = Ride.cab()
+    local car = if cab ~= nil then U.position(cab) else nil
+    local car_before = if cab == last_cab then last_car else nil
+    last_cab, last_car = cab, car
+    if cab ~= nil and car_before ~= nil then
+        if car == nil then
+            if not U.exists(cab) then
+                return "the cab is gone"
+            end
+        elseif U.distance(car, car_before) > JUMP_ANY then
+            return string.format("the cab is %.0f m from where it stood", U.distance(car, car_before))
+        end
+    end
     if at == nil or before == nil then
         return nil
     end
     local moved = U.distance(at, before)
     if moved > JUMP_ANY then
-        return moved
+        return string.format("the player is %.0f m away", moved)
     end
-    local cab = if sat then Ride.cab() else nil
-    local car = if cab ~= nil then U.position(cab) else nil
-    local far = if car ~= nil then U.distance(at, car) else 0
-    return if far > JUMP_CAB then far else nil
+    local far = if sat and car ~= nil then U.distance(at, car) else 0
+    return if far > JUMP_CAB then string.format("the player is %.0f m from the cab", far) else nil
 end
 
 local function ready_tick()
@@ -219,7 +239,8 @@ local function guard_tick()
     if model ~= nil then
         if player_model ~= nil and model ~= player_model then
             log(string.format("player model %s -> %s", tostring(player_model), tostring(model)))
-            go_offline("the protagonist changed", Ride.offline_text())
+            -- no line at a switch of protagonist
+            go_offline("the protagonist changed", nil)
         end
         player_model = model
     end
@@ -298,19 +319,19 @@ vise.on_tick(function(dt)
         -- The old world's blips and prompts went with the load; no waiting line is said into the new one. The load
         -- can show in the very tick the player is moved: that move is the load's, nothing waits on it.
         jump_until = nil
-        last_at = nil
+        last_at, last_cab, last_car = nil, nil, nil
         Marks.forget()
         Prompt.forget()
         Voice.clear()
         go_offline("a save was loaded", nil)
         Pick.forget_marks()
     end
-    local far = jumped()
+    local jump = jumped()
     -- signed out, a fare of the last ride may still be on foot and a door of theirs still unlocked
     local ours = ready or Ride.busy() or Fare.on_foot() > 0 or Doors.watching()
-    if far ~= nil and jump_until == nil and ours then
+    if jump ~= nil and jump_until == nil and ours then
         jump_until = U.clock + JUMP_WAIT
-        log(string.format("the player is %.0f m away all at once: waiting up to %d s for a save load", far, JUMP_WAIT))
+        log(string.format("%s all at once: waiting up to %d s for a save load", jump, JUMP_WAIT))
     end
     if jump_until ~= nil then
         if U.clock < jump_until and ours then
@@ -332,9 +353,9 @@ vise.on_tick(function(dt)
     Fare.tick(dt)
     Voice.tick()
     Ride.ride_tick(dt)
-    local dismissed = Ride.dismissal()
+    local dismissed, words = Ride.dismissal()
     if dismissed ~= nil then
-        go_offline(dismissed, Text.get(Text.SIGNED_OUT), true)
+        go_offline(dismissed, words or Text.get(Text.SIGNED_OUT), true)
     end
     Doors.tick(dt)
     Line.tick(dt)

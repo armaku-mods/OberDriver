@@ -145,7 +145,7 @@ local function overview_words(): string
         line(Text.JOBS_DONE, tostring(s.rides)),
         line(Text.EARNINGS, Text.money(s.money)),
         line(Text.DISTANCE_TRAVELED, Text.distance(s.meters)),
-        line(Text.WINNING_STREAK, tostring(s.best)),
+        line(Text.SPEED, Text.speed(Stats.speed())),
     }
     local top = Stats.top_area()
     local area = if top ~= 0 then Text.words_of(top) else nil
@@ -273,14 +273,24 @@ local FOCUS_KEPT = 0.5
 local focus_ours_at: number? = nil
 local focus_seen = "not asked"
 
-local function phone_closed()
+-- The phone can leave our screen with neither "back" nor "closed" among its messages, so VISE's count of the home's
+-- clears is looked at too: it stands still from the tile's press to the way out.
+local seen_cleared: number? = nil
+local home_cleared: number? = nil
+
+-- `said`: the phone went from under our screen without a message.
+local function phone_closed(said: boolean?)
     if close_wanted_at ~= nil then
         log(string.format("phone closed %.2f s after our back presses", U.clock - (close_wanted_at :: number)))
         close_wanted_at = nil
     end
+    if screen_ours and not said then
+        log("our screen left (the phone closed)")
+    end
     backs_left = 0
     in_ours = false
     focus_ours_at, focus_slot, focus_tile = nil, -1, 0
+    home_cleared = nil
     set_screen_ours(false)
     hooks.closed()
 end
@@ -296,6 +306,13 @@ local function focus_tick()
     end
     local kind, id = s.focused_app_kind, s.focused_app_id
     focus_seen = string.format("%s %s in slot %s", tostring(kind), tostring(id), tostring(s.focused_slot))
+    seen_cleared = if type(s.home_clear_generation) == "number" then s.home_clear_generation else nil
+    if screen_ours and (s.home_active == false or (home_cleared ~= nil and seen_cleared ~= home_cleared)) then
+        log(string.format("the phone left our screen without a word (its home %s, cleared %s times since our tile)",
+            if s.home_active == false then "is gone" else "is there",
+            if home_cleared ~= nil and seen_cleared ~= nil then tostring(seen_cleared - home_cleared) else "?"))
+        phone_closed(true)
+    end
     if kind == "vise_app" and id == app_id then
         focus_ours_at = U.clock
     elseif kind ~= "none" then
@@ -324,7 +341,9 @@ local function phone_tick()
         -- Grid tiles have ids; rows inside an app screen report 0.
         if arg ~= 0 then
             if in_ours then
+                -- the phone is on its home and neither "back" nor "closed" was seen: our picture goes too
                 log("our screen left")
+                set_screen_ours(false)
             end
             in_ours = false
             focus_slot, focus_tile = buffer.readu32(msg, 4), arg
@@ -348,6 +367,7 @@ local function phone_tick()
         set_screen_ours(true)
         in_ours = true
         our_row = 0
+        home_cleared = seen_cleared
         log("phone app opened")
 
     elseif kind == MSG_ACTION and arg == ACTION_CLOSE then
@@ -356,12 +376,17 @@ local function phone_tick()
     elseif in_ours and kind == MSG_ACTION and arg == ACTION_BACK then
         -- Presses in our screen are popped, so it never goes deeper: back is the way home.
         in_ours = false
+        home_cleared = nil
         log("our screen left (back)")
         set_screen_ours(false)
 
     elseif in_ours and kind == MSG_ACTION and arg ~= ACTION_OPEN then
         -- A press in our screen: taken from the queue, so the Settings script does not act on it.
         call("UIEVENTS::EVENTS_UI_POP_MESSAGE", "u32->", PHONE_CHANNEL)
+        if Screen.splash() then
+            log(string.format("our screen: a press under the logo does nothing (row %d, %08X)", our_row, arg))
+            return
+        end
         log(string.format("our screen: press on row %d (%08X)", our_row, arg))
         if our_row == ROW_STATUS or Screen.available() then
             local was = hooks.ready()

@@ -2,14 +2,14 @@
 
 # Ober Driver
 
-**v0.5.0.** A ride-hailing job on the phone: start a shift in the Ober Driver app and drive fares in almost any
+**v0.5.1.** A ride-hailing job on the phone: start a shift in the Ober Driver app and drive fares in almost any
 vehicle.
 
 This started as a revival of the old taxi job. A ride-hailing app suits today better, so it became Ober.
 
 ## Features
 
-- **Own Ober Driver app** on the phone: today's earnings, your totals and records, one button to start or end a
+- **Own Ober Driver app** on the phone: today's earnings, your totals, one button to start or end a
   shift.
 - **Ride offers** with pickup and destination: accept or decline.
 - **1,372 pickup and drop-off points** all over the map: 478 houses and 894 places (shops, bars, clubs, offices and
@@ -18,7 +18,7 @@ This started as a revival of the old taxi job. A ride-hailing app suits today be
   to your car and back home, and react to what happens around them and to how you treat them.
 - **Mixed rides** from 0.5 to 7 km, with route, map marks and turn indicators above the minimap, like a mission.
 - **Pay and tips** for a quick and careful ride, to your BuckMe account or in cash.
-- **Stats per save:** totals, today's rides, best run of rides in a row, most visited area.
+- **Stats per save:** totals, today's rides, average speed with a fare aboard, most visited area.
 
 ## How to play
 
@@ -29,14 +29,9 @@ This started as a revival of the old taxi job. A ride-hailing app suits today be
 Stay near your car: leave it for too long and you lose the ride, walk too far away and your shift ends.
 Keep a fare waiting for too long and they leave. A wrecked car ends the shift too, and so does pulling a fare out.
 
-## Known issues
-
-- The Ober Driver tile sometimes opens the Settings app.
-- Fares only appear where other people are around.
-
 ## Requirements
 
-- **VISE 0.9.0 or newer**, from [letilav0/VISE](https://github.com/letilav0/VISE/releases/latest).
+- **VISE 0.9.5 or newer**, from [letilav0/VISE](https://github.com/letilav0/VISE/releases/latest).
 - Game build 1.0.2.1.
 - Tested on Windows only.
 

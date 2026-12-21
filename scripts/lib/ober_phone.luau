@@ -71,6 +71,10 @@ local function find_phone(me: string): string?
     return nil
 end
 
+function M.in_hand(me: string): boolean
+    return find_phone(me) ~= nil
+end
+
 function M.detach()
     if rt >= 0 then
         if linked and phone ~= nil and vise.native.handle_valid(phone :: string) and rt_was >= 0 then
@@ -161,7 +165,7 @@ end
 local UI = {
     streets = { 0, 0, 690, 450 }, route = { 0, 450, 690, 450 }, mark = { 700, 4, 96, 96 }, car = { 804, 4, 96, 96 },
     play = { 908, 4, 96, 96 }, stop = { 700, 108, 96, 96 }, case = { 804, 108, 96, 96 }, coins = { 908, 108, 96, 96 },
-    cup = { 700, 212, 96, 96 }, pin = { 804, 212, 96, 96 }, halo = { 908, 212, 96, 96 },
+    gauge = { 700, 212, 96, 96 }, pin = { 804, 212, 96, 96 }, halo = { 908, 212, 96, 96 },
     word = { 700, 330, 320, 130 },
 } :: { [string]: { number } }
 

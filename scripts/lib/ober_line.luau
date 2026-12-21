@@ -6,8 +6,8 @@ local call, log = U.call, U.log
 
 local M = {}
 
-export type Part = "note" | "seat" | "offer" | "stop" | "leg" | "search"
-local ORDER: { Part } = { "note", "seat", "offer", "stop", "leg", "search" }
+export type Part = "note" | "seat" | "full" | "offer" | "stop" | "leg" | "search"
+local ORDER: { Part } = { "note", "seat", "full", "offer", "stop", "leg", "search" }
 local GOES_ON = { offer = true, stop = true, leg = true } :: { [string]: boolean }
 
 type Words = { text: string, left: number? }

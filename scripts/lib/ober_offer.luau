@@ -7,6 +7,7 @@ local Line = require("ober_line")
 local Marks = require("ober_marks")
 local Prompt = require("ober_prompt")
 local Pump = require("ober_pump")
+local Hands = require("ober_hands")
 local log = U.log
 
 local M = {}
@@ -59,7 +60,7 @@ function M.tick(dt: number, sits: boolean, cab: string): string?
         return nil
     end
     local why = if not sits then "the driver gets out" elseif phone_out() then "the phone"
-        elseif Pump.at(cab) then "a petrol pump" else nil
+        elseif Pump.at(cab) then "a petrol pump" elseif Hands.busy() then "an item in the hand" else nil
     if why ~= nil then
         Line.off("offer")
         if c.up then

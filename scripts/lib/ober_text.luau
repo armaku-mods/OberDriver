@@ -19,6 +19,7 @@ M.GET_BACK_IN = { hash = 0x944AD1B2, en = "Get back in the ~o~vehicle~s~" } :: L
 M.DRIVER_SEAT = { hash = 0x2137B4D3, en = "Get in the driver seat" } :: Label
 M.UNAVAILABLE_NOW = { hash = 0x2D036D5F, en = "Currently unavailable" } :: Label
 M.UNAVAILABLE = { hash = 0x33532569, en = "Unavailable" } :: Label
+M.NO_SEATS = { hash = 0x1B941C41, en = "Find a vehicle with enough seats" } :: Label
 M.TRIP_COMPLETE = { hash = 0xA9A28838, en = "Trip complete" } :: Label
 M.TRIP_CANCELED = { hash = 0xAADCC404, en = "Trip canceled" } :: Label
 M.AVAILABLE = { hash = 0x288B5BB3, en = "Available" } :: Label
@@ -34,7 +35,7 @@ M.TODAY = { hash = 0xD342A479, en = "Today" } :: Label
 M.OVERVIEW = { hash = 0x3A38040B, en = "Overview" } :: Label
 M.DISTANCE_TRAVELED = { hash = 0x6E2DB55E, en = "Distance Traveled" } :: Label
 M.DISTANCE = { hash = 0x469FD60A, en = "Distance" } :: Label
-M.WINNING_STREAK = { hash = 0x0DFC3559, en = "Winning Streak" } :: Label
+M.SPEED = { hash = 0x0968799F, en = "Speed" } :: Label
 M.MOST_VISITED = { hash = 0x31BAD337, en = "Most Visited Locations" } :: Label
 M.TIP = { hash = 0x0C038BB2, en = "TIP" } :: Label
 M.DESTINATION_WORD = { hash = 0xDCA49336, en = "Destination" } :: Label
@@ -145,6 +146,21 @@ function M.distance(meters: number): string
     local miles = ok and metric == false
     local n = if miles then meters / 1609.344 else meters / 1000
     return string.format("%d %s", math.floor(n + 0.5), if miles then "mi" else "km")
+end
+
+-- A label as an average, by its sign: the game has no word for it.
+function M.average(l: Label): string
+    return "Ø " .. M.get(l)
+end
+
+-- "47 km/h" in the game's unit, "-" for none.
+function M.speed(mps: number?): string
+    if mps == nil then
+        return "-"
+    end
+    local ok, metric = call("MISC::SHOULD_USE_METRIC_MEASUREMENTS", "->b")
+    local miles = ok and metric == false
+    return string.format("%d %s", math.floor(mps * (if miles then 2.236936 else 3.6) + 0.5), if miles then "mph" else "km/h")
 end
 
 type Point = { x: number, y: number, z: number }

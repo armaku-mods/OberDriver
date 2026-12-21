@@ -1,32 +1,173 @@
 --!strict
 -- The car the player drives as a cab: which ones Ober refuses, which seats fares can reach.
 
+local H = require("vise_helpers")
+local U = require("ober_util")
+local Doors = require("ober_doors")
+local call, position = U.call, U.position
+
 local M = {}
 
-local function native(name: string, sig: string, ...: any): (boolean, any)
-    return pcall(vise.native.call, name, sig, ...)
-end
-
--- A van's cargo bench: no way in on foot, the enter task puts the ped there with the door left open.
-local function warp_only(veh: string, seat: number): boolean
-    local ok, yes = native("VEHICLE::IS_SEAT_WARP_ONLY", "h,i32->b", veh, seat)
-    return ok and yes == true
-end
-
--- A seat the vehicle lacks reads as free.
-function M.seats(veh: string): number?
-    local ok, n = native("VEHICLE::GET_VEHICLE_MAX_NUMBER_OF_PASSENGERS", "h->i32", veh)
-    return if ok and type(n) == "number" and n >= 0 and n <= 16 then n else nil
-end
+-- A seat a fare walks into, and the side of the cab its door is on (nil on a bike: mounted from either side).
+export type FareSeat = { seat: number, side: string? }
 
 function M.is_bike(veh: string): boolean
-    local okm, model = native("ENTITY::GET_ENTITY_MODEL", "h->u64", veh)
+    local okm, model = call("ENTITY::GET_ENTITY_MODEL", "h->u64", veh)
     if not okm then
         return false
     end
-    local okb, bike = native("VEHICLE::IS_THIS_MODEL_A_BIKE", "u64->b", model)
-    local okq, quad = native("VEHICLE::IS_THIS_MODEL_A_QUADBIKE", "u64->b", model)
+    local okb, bike = call("VEHICLE::IS_THIS_MODEL_A_BIKE", "u64->b", model)
+    local okq, quad = call("VEHICLE::IS_THIS_MODEL_A_QUADBIKE", "u64->b", model)
     return (okb and bike == true) or (okq and quad == true)
+end
+
+-- The game numbers a car's real seats and its places on boot, bonnet and sides in one row, and a car can have seats
+-- switched off with their bones still there. So nothing is counted or looked up here: the game is asked at the car.
+-- Bone names as the game hashes them: seat_pside_f, door_pside_f, seat_dside_r, seat_pside_r, door_dside_r, door_pside_r.
+local SEAT_FRONT, DOOR_FRONT = 0xA5E7C55C, 0x98303B0F
+local SEAT_REAR_L, SEAT_REAR_R = 0x0DB45630, 0x8C981385
+local DOOR_REAR = { left = 0xE179BCEE, right = 0x41628D75 } :: { [string]: number }
+-- The rear seats are 1 (the left bone) and 2 but in the one seat layout that lists the places on the body before them.
+local REAR_SEATS = { [0xA3F915B9] = { 6, 5 } } :: { [number]: { number } }
+-- A way in this far off the cab's middle line is at a side door; one past an end of the cab is at a door there.
+local AT_SIDE, PAST_END = 0.5, 0.2
+M.LAST_SEAT = 6
+
+local function has_bone(veh: string, tag: number): boolean
+    local ok, i = call("ENTITY::GET_ENTITY_BONE_INDEX_BY_NAME", "h,u32->i32", veh, tag)
+    return ok and type(i) == "number" and i >= 0 and i < 65536
+end
+
+local function usable(veh: string, free: boolean?): number?
+    local ok, n = call("VEHICLE::_GET_NUM_AVAILABLE_VEHICLE_SEATS", "h,b->i32", veh, not free)
+    return if ok and type(n) == "number" and n >= 0 and n <= 16 then n else nil
+end
+
+local function way_in(veh: string, seat: number): (string?, number?, number?)
+    local ped, at = H.player_ped(), position(veh)
+    local okf, fx, fy = call("ENTITY::GET_ENTITY_FORWARD_VECTOR", "h->v3", veh)
+    if ped == nil or at == nil or not okf or type(fx) ~= "number" or type(fy) ~= "number" then
+        return nil, nil, nil
+    end
+    local ok, x, y, z = call("VEHICLE::_GET_ENTRY_POINT_POSITION", "h,h,i32->v3", ped, veh, seat)
+    if not ok or type(x) ~= "number" or type(y) ~= "number" or (x == 0 and y == 0 and (z == nil or z == 0)) then
+        return nil, nil, nil
+    end
+    local dx, dy = x - at.x, y - at.y
+    local ahead, right = dx * fx + dy * fy, dx * fy - dy * fx
+    local model = U.model_of(veh)
+    local box = if model ~= nil then Doors.dimensions(model) else nil
+    local beside = type(box) ~= "table" or #box < 6 or (ahead > box[2] - PAST_END and ahead < box[5] + PAST_END)
+    local side = if not beside or math.abs(right) < AT_SIDE then nil elseif right > 0 then "right" else "left"
+    return side, ahead, right
+end
+
+type Read = { at: number, seats: { FareSeat }, words: string }
+local read: { [string]: Read } = {}
+-- What a car's seats are is kept this long; who sits in them is asked every time.
+local KEPT = 1
+
+local function told(side: string?, ahead: number?, right: number?): string
+    if ahead == nil or right == nil then
+        return "no way in"
+    end
+    return string.format("way in %.2f ahead %.2f right%s", ahead, right, if side == nil then " (not at a side)" else "")
+end
+
+local function look(veh: string): Read
+    local seats: { FareSeat } = {}
+    local n = usable(veh)
+    local words = string.format("the game counts %s usable (%s free)", tostring(n), tostring(usable(veh, true)))
+    if n == nil or n < 2 then
+        return { at = U.clock, seats = seats, words = words }
+    end
+    if M.is_bike(veh) then
+        table.insert(seats, { seat = 0, side = nil })
+        return { at = U.clock, seats = seats, words = words .. "; a bike: seat 0" }
+    end
+    local seat_f, door_f = has_bone(veh, SEAT_FRONT), has_bone(veh, DOOR_FRONT)
+    local side, ahead, right = way_in(veh, 0)
+    if seat_f and door_f and side ~= nil then
+        table.insert(seats, { seat = 0, side = side })
+    end
+    words ..= string.format("; front: seat bone %s, door bone %s, %s", tostring(seat_f), tostring(door_f), told(side, ahead, right))
+    local okl, layout = call("VEHICLE::GET_VEHICLE_LAYOUT_HASH", "h->u32", veh)
+    local rear = REAR_SEATS[if okl and type(layout) == "number" then bit32.band(layout, 0xFFFFFFFF) else 0] or { 1, 2 }
+    for i, tag in { SEAT_REAR_L, SEAT_REAR_R } do
+        local bone = has_bone(veh, tag)
+        if n < 4 or not bone then
+            words ..= string.format("; seat %d: %s", rear[i], if bone then "not counted as usable" else "no seat bone")
+        else
+            local at, a, r = way_in(veh, rear[i])
+            local door = at ~= nil and has_bone(veh, DOOR_REAR[at :: string])
+            if door then
+                table.insert(seats, { seat = rear[i], side = at })
+            end
+            words ..= string.format("; seat %d: %s%s", rear[i], told(at, a, r), if at ~= nil and not door then ", no door bone there" else "")
+        end
+    end
+    return { at = U.clock, seats = seats, words = words }
+end
+
+local function known(veh: string): Read
+    local r = read[veh]
+    if r == nil or U.clock - r.at > KEPT or U.clock < r.at then
+        r = look(veh)
+        table.clear(read)
+        read[veh] = r
+    end
+    return r
+end
+
+function M.fare_seats(veh: string): { FareSeat }
+    return known(veh).seats
+end
+
+function M.side_of_seat(veh: string, seat: number): string?
+    for _, s in known(veh).seats do
+        if s.seat == seat then
+            return s.side
+        end
+    end
+    return nil
+end
+
+function M.rear_seat(veh: string, side: string): number?
+    for _, s in known(veh).seats do
+        if s.seat ~= 0 and s.side == side then
+            return s.seat
+        end
+    end
+    return nil
+end
+
+local function is_free(veh: string, seat: number): boolean
+    local ok, free = call("VEHICLE::IS_VEHICLE_SEAT_FREE", "h,i32->b", veh, seat)
+    return ok and free == true
+end
+
+-- The front seat last: getting in on the far side, a fare climbs across and leaves that door open.
+function M.free_seats(veh: string, side: string?): { number }
+    local near, far, front = {}, {}, {}
+    for _, s in known(veh).seats do
+        if is_free(veh, s.seat) then
+            table.insert(if s.seat == 0 then front elseif s.side == side then near else far, s.seat)
+        end
+    end
+    table.move(far, 1, #far, #near + 1, near)
+    table.move(front, 1, #front, #near + 1, near)
+    return near
+end
+
+-- The game's refuelling locks the cab: an enter task given meanwhile does nothing and is gone.
+local LOCKED = 2
+function M.lock(veh: string): number?
+    local ok, state = call("VEHICLE::GET_VEHICLE_DOOR_LOCK_STATUS", "h->i32", veh)
+    return if ok and type(state) == "number" then state else nil
+end
+
+function M.locked(veh: string): boolean
+    return M.lock(veh) == LOCKED
 end
 
 -- GET_VEHICLE_CLASS 18 emergency, 19 military.
@@ -34,118 +175,56 @@ M.BLOCKED_CLASSES = { [18] = "emergency", [19] = "military" } :: { [number]: str
 local NOT_ROAD = { "VEHICLE::IS_THIS_MODEL_A_BOAT", "VEHICLE::_IS_THIS_MODEL_A_JETSKI", "VEHICLE::IS_THIS_MODEL_A_HELI",
     "VEHICLE::IS_THIS_MODEL_A_PLANE", "VEHICLE::IS_THIS_MODEL_A_TRAIN" }
 
-function M.refused(veh: string): (string?, string)
-    local okm, model = native("ENTITY::GET_ENTITY_MODEL", "h->u64", veh)
-    local okc, class = native("VEHICLE::GET_VEHICLE_CLASS", "h->i32", veh)
-    local seats = M.seats(veh)
-    local okd, doors = native("VEHICLE::GET_NUMBER_OF_VEHICLE_DOORS", "h->i32", veh)
-    local okl, law = native("VEHICLE::_IS_LAW_ENFORCEMENT_VEHICLE", "h->b", veh)
-    local oki, item = native("VEHICLE::_GET_CURRENT_VEHICLE_ITEM", "h->u32", veh)
-    local warps = {}
-    for s = 0, (seats or 3) - 1 do
-        if warp_only(veh, s) then
+function M.describe(veh: string): (string, string)
+    local okm, model = call("ENTITY::GET_ENTITY_MODEL", "h->u64", veh)
+    local okc, class = call("VEHICLE::GET_VEHICLE_CLASS", "h->i32", veh)
+    local oks, all = call("VEHICLE::GET_VEHICLE_MAX_NUMBER_OF_PASSENGERS", "h->i32", veh)
+    local okd, doors = call("VEHICLE::GET_NUMBER_OF_VEHICLE_DOORS", "h->i32", veh)
+    local okl, law = call("VEHICLE::_IS_LAW_ENFORCEMENT_VEHICLE", "h->b", veh)
+    local oki, item = call("VEHICLE::_GET_CURRENT_VEHICLE_ITEM", "h->u32", veh)
+    local okh, layout = call("VEHICLE::GET_VEHICLE_LAYOUT_HASH", "h->u32", veh)
+    local list, warps = {}, {}
+    for _, s in known(veh).seats do
+        table.insert(list, string.format("%d %s", s.seat, s.side or "either side"))
+    end
+    -- "warp only" is true for every seat of a car without a closed roof
+    for s = 0, (if oks and type(all) == "number" then math.min(all, 16) else 0) - 1 do
+        local okw, warp = call("VEHICLE::IS_SEAT_WARP_ONLY", "h,i32->b", veh, s)
+        if okw and warp == true then
             table.insert(warps, tostring(s))
         end
     end
-    local info = string.format("model %s item %s class %s, law %s, %s passenger seats (warp only: %s), %s doors, "
-        .. "bike %s", tostring(model), if oki then string.format("%08X", item :: number) else "?",
-        tostring(if okc then class else "?"), tostring(if okl then law else "?"), tostring(seats),
-        if #warps > 0 then table.concat(warps, ",") else "none", tostring(if okd then doors else "?"),
-        tostring(M.is_bike(veh)))
+    return string.format("model %s item %s class %s, law %s, %s passenger seats (warp only: %s), %s doors, bike %s, seat layout %s",
+        tostring(if okm then model else "?"), if oki and type(item) == "number" then string.format("%08X", item) else "?",
+        tostring(if okc then class else "?"), tostring(if okl then law else "?"), tostring(if oks then all else nil),
+        if #warps > 0 then table.concat(warps, ",") else "none", tostring(if okd then doors else "?"), tostring(M.is_bike(veh)),
+        if okh and type(layout) == "number" then string.format("%08X", bit32.band(layout, 0xFFFFFFFF)) else "?"),
+        string.format("%s; a fare's seats: %s", known(veh).words, if #list > 0 then table.concat(list, ", ") else "none")
+end
+
+function M.refused(veh: string): string?
+    local okm, model = call("ENTITY::GET_ENTITY_MODEL", "h->u64", veh)
+    local okc, class = call("VEHICLE::GET_VEHICLE_CLASS", "h->i32", veh)
+    local okl, law = call("VEHICLE::_IS_LAW_ENFORCEMENT_VEHICLE", "h->b", veh)
     -- A police car is an ordinary model in a police variant: its class is the base model's.
     if okl and law == true then
-        return "vehicle", info
+        return "vehicle"
     end
     if okc and type(class) == "number" and M.BLOCKED_CLASSES[class] ~= nil then
-        return "vehicle", info
+        return "vehicle"
     end
     if okm then
         for _, name in NOT_ROAD do
-            local ok, yes = native(name, "u64->b", model)
+            local ok, yes = call(name, "u64->b", model)
             if ok and yes == true then
-                return "vehicle", info
+                return "vehicle"
             end
         end
     end
-    for s = 0, (seats or 3) - 1 do
-        local okf, free = native("VEHICLE::IS_VEHICLE_SEAT_FREE", "h,i32->b", veh, s)
-        if okf and free then
-            return nil, info
-        end
-    end
-    return "seat", info
+    return if #M.free_seats(veh, nil) > 0 then nil else "seat"
 end
 
--- A coupe's rear seats read as there and free, yet nobody reaches them: a seat counts as out after two misses.
-local misses: { [string]: { [string]: number } } = {}
+-- Versions up to 0.4.1 kept seats a fare had not got into in the storage.
 pcall(vise.storage.remove, "ober_seat_misses")
-local entering: { [string]: number } = {}
-
-local function model_key(veh: string): string?
-    local ok, model = native("ENTITY::GET_ENTITY_MODEL", "h->u64", veh)
-    return if ok then tostring(model) else nil
-end
-
-local function unreachable(model: string?, seat: number): boolean
-    local m = if model ~= nil then misses[model] else nil
-    return m ~= nil and (m[tostring(seat)] or 0) >= 2
-end
-
--- Doors count bonnet and boot: with 4 or fewer the rear is reached through the front door.
--- Vans up to CARGO_SEATS have their rear seats in the load space.
-local CLASS_VAN, CARGO_SEATS = 12, 3
-local function two_door(veh: string): boolean
-    local okd, doors = native("VEHICLE::GET_NUMBER_OF_VEHICLE_DOORS", "h->i32", veh)
-    return okd and type(doors) == "number" and doors <= 4
-end
-
-function M.side_of_seat(veh: string, seat: number): string?
-    if seat < 0 or seat > 2 then
-        return nil
-    end
-    return if seat == 1 and not two_door(veh) then "left" else "right"
-end
-
-function M.free_seats(veh: string, order: { number }): { number }
-    local seats = M.seats(veh)
-    local model = model_key(veh)
-    local okc, class = native("VEHICLE::GET_VEHICLE_CLASS", "h->i32", veh)
-    local cargo = okc and class == CLASS_VAN and (seats or 0) <= CARGO_SEATS
-    if (two_door(veh) or cargo) and order[#order] == 0 then
-        order = { 0, order[1], order[2] }
-    end
-    local out, skipped = {}, {}
-    for _, s in order do
-        if seats == nil or s < seats then
-            local ok, free = native("VEHICLE::IS_VEHICLE_SEAT_FREE", "h,i32->b", veh, s)
-            if ok and free then
-                table.insert(if unreachable(model, s) or warp_only(veh, s) then skipped else out, s)
-            end
-        end
-    end
-    return if #out > 0 then out else skipped
-end
-
-function M.entering(veh: string, seat: number)
-    entering[veh] = seat
-end
-
-function M.stuck(veh: string, count: number?)
-    local model, seat = model_key(veh), entering[veh]
-    if model == nil or seat == nil then
-        return
-    end
-    local m = misses[model] or {}
-    m[tostring(seat)] = (m[tostring(seat)] or 0) + (count or 1)
-    misses[model] = m
-end
-
-function M.seated(veh: string)
-    local model, seat = model_key(veh), entering[veh]
-    local m = if model ~= nil then misses[model] else nil
-    if m ~= nil and seat ~= nil then
-        m[tostring(seat)] = nil
-    end
-end
 
 return M

@@ -10,6 +10,7 @@ local BASE, PER_KM = 12, 15
 -- The ride's target time: the route at this speed (m/s) plus some seconds to pull away.
 local REF_SPEED, PULL_AWAY = 20, 15
 local TIP_MAX = 0.5
+M.TIP_MAX = TIP_MAX
 -- Body + engine health lost that takes the whole tip; both read 0..1.
 local DAMAGE_ALL = 0.3
 

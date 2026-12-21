@@ -5,11 +5,11 @@ local U = require("ober_util")
 
 local M = {}
 
-export type Stats = { rides: number, meters: number, money: number, best: number, day: number, day_rides: number,
-    day_money: number, areas: { [number]: number } }
+export type Stats = { rides: number, meters: number, money: number, day: number, day_rides: number, day_money: number,
+    fare_m: number, fare_s: number, areas: { [number]: number } }
 
 local function empty(): Stats
-    return { rides = 0, meters = 0, money = 0, best = 0, day = 0, day_rides = 0, day_money = 0, areas = {} }
+    return { rides = 0, meters = 0, money = 0, day = 0, day_rides = 0, day_money = 0, fare_m = 0, fare_s = 0, areas = {} }
 end
 
 M.now = empty()
@@ -38,9 +38,9 @@ local function text_of(s: Stats): string
         end
         table.insert(areas, item)
     end
-    return string.format('{"v":2,"rides":%d,"meters":%d,"money":%d,"best":%d,"day":%d,"day_rides":%d,"day_money":%d,'
-        .. '"areas":"%s"}', s.rides, math.floor(s.meters + 0.5), s.money, s.best, s.day, s.day_rides, s.day_money,
-        table.concat(areas, ","))
+    return string.format('{"v":2,"rides":%d,"meters":%d,"money":%d,"day":%d,"day_rides":%d,"day_money":%d,"fare_m":%d,'
+        .. '"fare_s":%d,"areas":"%s"}', s.rides, math.floor(s.meters + 0.5), s.money, s.day, s.day_rides, s.day_money,
+        math.floor(s.fare_m + 0.5), math.floor(s.fare_s + 0.5), table.concat(areas, ","))
 end
 
 local function from_text(text: string?): Stats
@@ -52,7 +52,8 @@ local function from_text(text: string?): Stats
         return tonumber(string.match(text, '"' .. key .. '":(%-?[%d%.]+)')) or 0
     end
     s.rides, s.meters, s.money = num("rides"), num("meters"), num("money")
-    s.best, s.day, s.day_rides, s.day_money = num("best"), num("day"), num("day_rides"), num("day_money")
+    s.day, s.day_rides, s.day_money = num("day"), num("day_rides"), num("day_money")
+    s.fare_m, s.fare_s = num("fare_m"), num("fare_s")
     for item in string.gmatch(string.match(text, '"areas":"([^"]*)"') or "", "[^,]+") do
         local label, n = string.match(item, "^(%x+):(%d+)$")
         local key, count = tonumber(label or "", 16), tonumber(n or "")
@@ -99,11 +100,13 @@ local function save()
     end
 end
 
-function M.add(meters: number, money: number, area_label: number)
+function M.add(meters: number, money: number, area_label: number, fare_m: number, fare_s: number)
     local s = M.now
     s.rides += 1
     s.meters += meters
     s.money += money
+    s.fare_m += fare_m
+    s.fare_s += fare_s
     local day = game_day()
     if day ~= s.day then
         s.day, s.day_rides, s.day_money = day, 0, 0
@@ -116,19 +119,18 @@ function M.add(meters: number, money: number, area_label: number)
     save()
 end
 
-function M.streak(n: number)
-    if n > M.now.best then
-        M.now.best = n
-        save()
-    end
-end
-
 function M.today(): (number, number)
     local s = M.now
     if s.day == 0 or s.day ~= game_day() then
         return 0, 0
     end
     return s.day_rides, s.day_money
+end
+
+-- In m/s; nil before the first ride.
+function M.speed(): number?
+    local s = M.now
+    return if s.fare_s >= 1 then s.fare_m / s.fare_s else nil
 end
 
 function M.top_area(): number
@@ -157,9 +159,9 @@ function M.tick(): boolean
     save_gen = gen
     not_read = why == "not_read"
     M.now = from_text(if type(data) == "string" then data else nil)
-    U.log(string.format("save generation %d%s: %d rides, %.1f km, %d $, best run %d", gen,
+    U.log(string.format("save generation %d%s: %d rides, %.1f km, %d $, with a fare aboard %.1f km in %.0f s", gen,
         if not_read then " (not read at this load: counted, not saved)" elseif data == nil then " (none)" else "",
-        M.now.rides, M.now.meters / 1000, M.now.money, M.now.best))
+        M.now.rides, M.now.meters / 1000, M.now.money, M.now.fare_m / 1000, M.now.fare_s))
     return not first
 end
 

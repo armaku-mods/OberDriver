@@ -10,7 +10,7 @@ local U = require("ober_util")
 
 local M = {}
 
-local SPLASH, FADE = 1.5, 0.25
+local SPLASH, FADE = 1.0, 0.25
 
 -- The phone's display takes these as linear light and shows them far brighter.
 local BG = { 1, 1, 1 }
@@ -25,12 +25,12 @@ local RED = { 225, 38, 32 }
 local STREETS = { 4, 4, 4 }
 local PHOTO = { 70, 70, 70 }
 
-type Icon = { key: string, box: { number }, own: string }
+type Icon = { key: string?, box: { number }, own: string }
 local ICONS: { [string]: Icon } = {
     jobs = { key = "0x45EFAC564657A2B2", box = { 0.094, 0.094, 0.906, 0.906 }, own = "case" }, -- vise-validate: ignore
     money = { key = "0x87E97F22E7FB9797", box = { 0.188, 0.172, 0.812, 0.828 }, own = "coins" }, -- vise-validate: ignore
     way = { key = "0x54ED4403C2C3E1D0", box = { 0.000, 0.000, 1.000, 1.000 }, own = "pin" }, -- vise-validate: ignore
-    streak = { key = "0x4251C4699AF180FF", box = { 0.000, 0.000, 1.000, 1.000 }, own = "cup" }, -- vise-validate: ignore
+    speed = { box = { 0.000, 0.000, 1.000, 1.000 }, own = "gauge" },
     place = { key = "0xC91C9C8D7A02DCB5", box = { 0.094, 0.000, 0.891, 1.000 }, own = "pin" }, -- vise-validate: ignore
 }
 
@@ -39,7 +39,7 @@ local function icon(what: string, cx: number, cy: number, size: number, a: numbe
     local b = i.box
     local w, h = b[3] - b[1], b[4] - b[2]
     local k = size / math.max(w, h)
-    if not Phone.game_image(i.key, cx - w * k / 2, cy - h * k / 2, w * k, h * k, GREY, a, b[1], b[2], b[3], b[4]) then
+    if i.key == nil or not Phone.game_image(i.key, cx - w * k / 2, cy - h * k / 2, w * k, h * k, GREY, a, b[1], b[2], b[3], b[4]) then
         Phone.drawing(i.own, cx - size / 2, cy - size / 2, size, size, GREY, a)
     end
 end
@@ -56,6 +56,12 @@ function M.show(open: boolean, online: boolean, blocked: boolean?)
         view.opened_at = U.clock
     end
     view.open, view.online, view.blocked = open, online, blocked == true and not online
+end
+
+-- The logo still shows, to the end of its fade into the app: no press counts meanwhile. Without the drawn screen
+-- there is no logo.
+function M.splash(): boolean
+    return view.open and Phone.ready() and U.clock - view.opened_at < SPLASH + FADE
 end
 
 -- The phone's own line with the clock shows on its home screen only: the surface is ours from edge to edge.
@@ -148,13 +154,13 @@ local function app(a: number)
     local gap = 20
     local cw, ch = (RIGHT - LEFT - gap) / 2, 166
     local gy = 406
-    local earned, driven, streak = Text.get(Text.EARNINGS), Text.get(Text.DISTANCE), Text.get(Text.WINNING_STREAK)
+    local earned, driven, speed = Text.get(Text.EARNINGS), Text.get(Text.DISTANCE), Text.average(Text.SPEED)
     local done = Text.get(Text.COMPLETED)
-    local cs = caption_size({ done, earned, driven, streak }, cw - PAD - ICON - GAP - 16)
+    local cs = caption_size({ done, earned, driven, speed }, cw - PAD - ICON - GAP - 16)
     card(LEFT, gy, cw, ch, "jobs", done, cs, tostring(s.rides), a)
     card(LEFT + cw + gap, gy, cw, ch, "money", earned, cs, Text.money(s.money), a)
     card(LEFT, gy + ch + gap, cw, ch, "way", driven, cs, Text.distance(s.meters), a)
-    card(LEFT + cw + gap, gy + ch + gap, cw, ch, "streak", streak, cs, tostring(s.best), a)
+    card(LEFT + cw + gap, gy + ch + gap, cw, ch, "speed", speed, cs, Text.speed(Stats.speed()), a)
     local top_area = Stats.top_area()
     local area = if top_area ~= 0 then Text.words_of(top_area) else nil
     -- French and Italian names carry their form with "to" behind a bar.
@@ -176,7 +182,9 @@ end
 -- Asked for while the logo shows, the game's pictures are there when it goes.
 local function ask()
     for _, i in ICONS do
-        Phone.game_ready(i.key)
+        if i.key ~= nil then
+            Phone.game_ready(i.key)
+        end
     end
     local pic = Pics.areas[Stats.top_area()]
     for _, p in { if pic ~= nil then pic.photo else nil, if pic ~= nil then pic.logo else nil } :: { any } do
@@ -216,6 +224,15 @@ local function hold_navigation()
     end
 end
 
+-- The Settings row underneath still clicks at a press while the logo shows.
+local ACCEPT: { number } = { vise.joaat("INPUT_GAME_MENU_ACCEPT") :: number, vise.joaat("INPUT_FRONTEND_ACCEPT") :: number }
+
+local function hold_accept()
+    for _, control in ACCEPT do
+        pcall(vise.native.call, "PAD::DISABLE_CONTROL_ACTION", "i32,u32,b->", 0, control, true)
+    end
+end
+
 function M.tick()
     Phone.load()
     Phone.game_release()
@@ -224,6 +241,9 @@ function M.tick()
         return
     end
     hold_navigation()
+    if M.splash() then
+        hold_accept()
+    end
     local me = H.player_ped()
     if me == nil or not Phone.frame(me, paint) then
         Phone.detach()
