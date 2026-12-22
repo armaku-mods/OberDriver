@@ -6,8 +6,8 @@ local call, log = U.call, U.log
 
 local M = {}
 
-export type Part = "note" | "seat" | "full" | "offer" | "stop" | "leg" | "search"
-local ORDER: { Part } = { "note", "seat", "full", "offer", "stop", "leg", "search" }
+export type Part = "note" | "seat" | "full" | "offer" | "stop" | "leg" | "clock" | "search"
+local ORDER: { Part } = { "note", "seat", "full", "offer", "stop", "leg", "clock", "search" }
 local GOES_ON = { offer = true, stop = true, leg = true } :: { [string]: boolean }
 
 type Words = { text: string, left: number? }
@@ -19,13 +19,16 @@ local held_until = 0
 local retry_at, waits = 0, false
 local RETRY = 0.5
 
-function M.set(part: Part, text: string, seconds: number?)
+-- `quiet`: not into the log, a clock's words change every second.
+function M.set(part: Part, text: string, seconds: number?, quiet: boolean?)
     local w = up[part]
     if w ~= nil and w.text == text then
         w.left = seconds
         return
     end
-    log(text)
+    if not quiet then
+        log(text)
+    end
     up[part] = { text = text, left = seconds }
     if GOES_ON[part] then
         up.note = nil

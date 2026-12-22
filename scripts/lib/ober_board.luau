@@ -15,10 +15,12 @@ type Point = { x: number, y: number, z: number }
 type Leg = { f: number, r: number }
 type Way = { name: string, legs: { Leg }, length: number, shut: boolean }
 type Around = { cab: string, to: number, legs: { Leg }, at: number, t: number, limit: number, goal: Point, name: string,
-    tried: { [string]: boolean } }
+    tried: { [string]: boolean }, pace: number? }
 
 local walks: { [string]: Around } = {}
 local LEG_DONE, LEG_SECONDS = 1.2, 4
+-- A runner gets the next leg before the corner: at LEG_DONE they brake for it.
+local LEG_DONE_RUN = 2.0
 local GAP, OUT, DOOR = 0.8, 0.95, 0.6
 -- Without the model's box: a saloon.
 local LENGTH, WIDTH = 2.4, 0.95
@@ -158,10 +160,10 @@ local function give_leg(fare: string, w: Around): boolean
         return false
     end
     w.goal, w.t, w.limit = goal :: Point, 0, LEG_SECONDS + distance(p :: Point, goal :: Point)
-    return Walk.straight(fare, goal :: Point, math.floor((w.limit + 2) * 1000))
+    return Walk.straight(fare, goal :: Point, math.floor((w.limit + 2) * 1000), w.pace)
 end
 
-local function set_out(fare: string, cab: string, to: number, tried: { [string]: boolean }): boolean
+local function set_out(fare: string, cab: string, to: number, tried: { [string]: boolean }, pace: number?): boolean
     local p = position(fare)
     local from = if p ~= nil then seen_from(cab, p :: Point) else nil
     if from == nil then
@@ -178,14 +180,15 @@ local function set_out(fare: string, cab: string, to: number, tried: { [string]:
         return false
     end
     tried[w.name] = true
-    local a: Around = { cab = cab, to = to, legs = w.legs, at = 1, t = 0, limit = 0, goal = p :: Point, name = w.name, tried = tried }
+    local a: Around = { cab = cab, to = to, legs = w.legs, at = 1, t = 0, limit = 0, goal = p :: Point, name = w.name, tried = tried,
+        pace = pace }
     walks[fare] = a
     return give_leg(fare, a)
 end
 
-function M.around(fare: string, cab: string, side: string): boolean
+function M.around(fare: string, cab: string, side: string, pace: number?): boolean
     walks[fare] = nil
-    return set_out(fare, cab, if side == "right" then 1 else -1, {})
+    return set_out(fare, cab, if side == "right" then 1 else -1, {}, pace)
 end
 
 -- The go-straight task outlives a later enter task: cleared before they get in.
@@ -204,7 +207,7 @@ function M.tick(fare: string, dt: number): string
     if p == nil or goal == nil then
         return "walking"
     end
-    if distance(p :: Point, goal :: Point) < LEG_DONE then
+    if distance(p :: Point, goal :: Point) < (if (w.pace or 1) >= 2 and w.at < #w.legs then LEG_DONE_RUN else LEG_DONE) then
         w.at += 1
         if w.at > #w.legs then
             walks[fare] = nil
@@ -215,7 +218,7 @@ function M.tick(fare: string, dt: number): string
     elseif w.t > w.limit then
         log(string.format("caught at the cab's %s, %.1f m short", w.name, distance(p :: Point, goal :: Point)))
         walks[fare] = nil
-        if not set_out(fare, w.cab, w.to, w.tried) then
+        if not set_out(fare, w.cab, w.to, w.tried, w.pace) then
             clear(fare)
             return "stuck"
         end

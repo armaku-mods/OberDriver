@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.6.0
+
+New
+- Rush rides: now and then a fare is in a hurry. The clock runs from the moment you accept. In time the tip is bigger, too late there is none.
+- The distance to your target now shows on the compass and at the marker in the world. Thanks to albert79711 for reporting that it was missing.
+- Your own waypoint and the ride's route now show side by side.
+
+Fixes
+- Fares get into the car more smoothly, also when it rolls on.
+
 ## 0.5.1
 
 New

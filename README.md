@@ -2,7 +2,7 @@
 
 # Ober Driver
 
-**v0.5.1.** A ride-hailing job on the phone: start a shift in the Ober Driver app and drive fares in almost any
+**v0.6.0.** A ride-hailing job on the phone: start a shift in the Ober Driver app and drive fares in almost any
 vehicle.
 
 This started as a revival of the old taxi job. A ride-hailing app suits today better, so it became Ober.
@@ -16,7 +16,9 @@ This started as a revival of the old taxi job. A ride-hailing app suits today be
   more).
 - **Fares that act like people in the game:** they wait outside or come out of the door, greet you, find their way
   to your car and back home, and react to what happens around them and to how you treat them.
-- **Mixed rides** from 0.5 to 7 km, with route, map marks and turn indicators above the minimap, like a mission.
+- **Mixed rides** from 0.5 to 7 km, with route, map marks, distance and turn indicators above the minimap, like a
+  mission.
+- **Rush rides:** now and then a fare is in a hurry. In time the tip is bigger, too late there is none.
 - **Pay and tips** for a quick and careful ride, to your BuckMe account or in cash.
 - **Stats per save:** totals, today's rides, average speed with a fare aboard, most visited area.
 

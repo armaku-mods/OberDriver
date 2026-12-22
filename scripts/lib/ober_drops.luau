@@ -5,9 +5,10 @@
 export type Point = { x: number, y: number, z: number }
 export type Spot = { x: number, y: number, z: number, heading: number, scenario: number }
 export type Yard = { back: Point, spots: { Spot }, hand: boolean }
+-- `rush`: the kind of place someone is in a hurry to get to, 0 for none.
 export type Drop = { home: boolean, mailbox: boolean, pickup_only: boolean, x: number, y: number, z: number,
     heading: number, door: Point, name: string, area: number, label: number, yard: Yard?, gate: Point?, gate_m: number,
-    wait: Point?, long: number, traffic: number, no_way_in: boolean }
+    wait: Point?, long: number, traffic: number, no_way_in: boolean, rush: number }
 
 local data = require("ober_drops_all") :: { count: number, homes: number, areas: { number },
     cells: { { [number]: { { any } } } } }
@@ -57,6 +58,7 @@ local function drop_of(r: { any }): Drop
         long = r[16] or 0,
         traffic = (r[17] or 2) - 1,
         no_way_in = r[18] == 1,
+        rush = r[19] or 0,
     }
 end
 
@@ -90,7 +92,7 @@ end
 -- Only the drawn ones are checked, so a ring of a thousand points stays within one run's budget.
 type Aside = { drop: Drop, f: number }
 function M.sample(from: Point, lo: number, hi: number, count: number, home_weight: number, place_weight: number,
-    fresh: (Drop) -> number): ({ Drop }, number, number)
+    fresh: (Drop) -> number, rush: boolean?): ({ Drop }, number, number)
     local rows: { { any } } = {}
     local weights: { number } = {}
     local sum = 0
@@ -106,7 +108,7 @@ function M.sample(from: Point, lo: number, hi: number, count: number, home_weigh
                     for _, row in list do
                         local dx, dy = row[2] - fx, row[3] - fy
                         local d2 = dx * dx + dy * dy
-                        local w = if is_home(row[1]) then home_weight else place_weight
+                        local w = if rush and (row[19] or 0) == 0 then 0 elseif is_home(row[1]) then home_weight else place_weight
                         if d2 >= lo2 and d2 <= hi2 and w > 0 then
                             table.insert(rows, row)
                             table.insert(weights, w)

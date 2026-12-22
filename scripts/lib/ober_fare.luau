@@ -70,10 +70,10 @@ function M.shut_doors(cab: string)
 end
 
 M.ON_PHONE = "on the phone"
-function M.wait(ped: string, called: boolean?): string
+function M.wait(ped: string, called: boolean?, restless: boolean?): string
     local player = H.player_ped()
     local how = "still"
-    local u = if called then 0.5 else math.random()
+    local u = if called then 0.5 elseif restless then 0.7 else math.random()
     local at, pp = position(ped), if player ~= nil then position(player) else nil
     if u < 0.35 and at ~= nil then
         local h = if pp ~= nil then math.atan2(-((pp :: Point).x - (at :: Point).x), (pp :: Point).y - (at :: Point).y)
@@ -112,7 +112,7 @@ type Leaving = { ped: string, cab: string?, t: number, out_at: number?, door: Po
     clear_rounds: number?, cleared_ci: number?, open_way: Nav.Walk?, home: boolean?, spot_at: number?, path: { Point }?, net: Net.Net?,
     door_id: string?, hurried: boolean?, calm: number?, since: number?, was_open: boolean?, look_t: number?, other_tried: boolean?, beside: boolean?,
     inside: Inside.Inside?, no_way_in: boolean?, up: number?, wheel_at: number?, told_out: boolean?, idle: number?,
-    tries: number?, stranded: boolean?, strand_t: number?, phone_at: number? }
+    tries: number?, stranded: boolean?, strand_t: number?, phone_at: number?, pace: number? }
 -- Never a walk to a point off the nav mesh: the map's door point lies in the wall, and the walk never starts.
 -- A door can face away from the street: the far side right after the front.
 local APPROACH_STEPS = { { 1.0, 0 }, { 0.0, 0 }, { 2.0, 0 }, { 1.0, 0, -1 }, { 2.0, 0, -1 } }
@@ -415,7 +415,7 @@ function M.plan_ahead(fare: string, stop: Point, door: Point?, yard: Drops.Yard?
 end
 
 function M.release(fare: string, cab: string?, door: Point?, yard: Drops.Yard?, home: boolean?, no_way_in: boolean?,
-    stranded: boolean?)
+    stranded: boolean?, runs: boolean?)
     if not exists(fare) then
         return
     end
@@ -434,6 +434,7 @@ function M.release(fare: string, cab: string?, door: Point?, yard: Drops.Yard?, 
         if a.pre and (door ~= nil or yard ~= nil) and (if door ~= nil then a.door ~= nil
             and distance(a.door :: Point, door :: Point) < 0.5 else a.door == nil) then
             a.pre, a.cab, a.t, a.no_way_in = nil, cab, 0, no_way_in
+            a.pace = if runs then 2 else nil
             log("walk planned ahead: " .. a.phase)
             return
         end
@@ -444,6 +445,7 @@ function M.release(fare: string, cab: string?, door: Point?, yard: Drops.Yard?, 
     end
     local e = new_leaving(fare, cab, door, yard, position(fare), home)
     e.no_way_in, e.stranded = no_way_in, stranded
+    e.pace = if runs then 2 else nil
     table.insert(leaving, e)
 end
 
@@ -705,7 +707,7 @@ end
 
 local function start_walk(e: Leaving)
     local t = e.target :: Point
-    if Walk.start(e.ped, t, 0.5, false, APPROACH_RISE, nil, e.way) then
+    if Walk.start(e.ped, t, 0.5, false, APPROACH_RISE, e.pace, e.way) then
         e.phase = "walk"
     else
         linger(e, "no walk could be given")
@@ -880,7 +882,7 @@ local function yard_plan_tick(e: Leaving, dt: number)
             log(string.format("house without a door: walk to the %s, %.0f m (%d points, ends %.1f m from it)", what,
                 w.length, #w.points, d))
             if e.out_at ~= nil then
-                if Walk.start(e.ped, last, 0.5, false, APPROACH_RISE, nil, w.length) then
+                if Walk.start(e.ped, last, 0.5, false, APPROACH_RISE, e.pace, w.length) then
                     e.phase = "yard_walk"
                 else
                     linger(e, "no walk could be given")
@@ -1359,7 +1361,7 @@ function M.tick(dt: number)
             if e.phase == "ready" then
                 start_walk(e)
             elseif e.phase == "yard_ready" then
-                if Walk.start(e.ped, e.target :: Point, 0.5, false, APPROACH_RISE, nil, e.way) then
+                if Walk.start(e.ped, e.target :: Point, 0.5, false, APPROACH_RISE, e.pace, e.way) then
                     e.phase = "yard_walk"
                 else
                     linger(e, "no walk could be given")

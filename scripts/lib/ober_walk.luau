@@ -56,13 +56,14 @@ local function nav(ped: string, p: Point, radius: number, pace: number): boolean
     return ok
 end
 
--- A packed struct over ten cells: coord, walk speed and timeout in one cell, stop at the end, slide distance, heading.
-function M.straight(ped: string, p: Point, ms: number): boolean
+-- A packed struct over ten cells: coord, walk speed (1 a walk, 2 a run) and timeout in one cell, stop at the end,
+-- slide distance, heading.
+function M.straight(ped: string, p: Point, ms: number, pace: number?): boolean
     local b = buffer.create(80)
     buffer.writef32(b, 0x00, p.x)
     buffer.writef32(b, 0x04, p.y)
     buffer.writef32(b, 0x08, p.z)
-    buffer.writef32(b, 0x10, 1.0)
+    buffer.writef32(b, 0x10, pace or 1.0)
     buffer.writei32(b, 0x14, ms)
     buffer.writeu8(b, 0x18, 1)
     buffer.writef32(b, 0x1C, 0.5)

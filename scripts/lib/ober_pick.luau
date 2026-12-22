@@ -8,7 +8,7 @@ export type Point = { x: number, y: number, z: number }
 export type Yard = Drops.Yard
 export type Place = { name: string, x: number, y: number, z: number, front: Point?, door: Point?, home: boolean?,
     area: number?, label: number?, yard: Drops.Yard?, gate: Point?, gate_m: number?, wait: Point?, long: number?,
-    traffic: number?, no_way_in: boolean? }
+    traffic: number?, no_way_in: boolean?, rush: number? }
 
 local M = {}
 
@@ -283,7 +283,7 @@ local function mark_dead(p: Point)
 end
 
 local function drop_candidates(from: Point, lo: number, hi: number, count: number, radius: number, strength: number,
-    away: Point?, place_weight: number, home_weight: number?, with_door: boolean?): ({ Place }, number, number)
+    away: Point?, place_weight: number, home_weight: number?, with_door: boolean?, rush: boolean?): ({ Place }, number, number)
     local drops, total, hot = Drops.sample(from, lo, hi, count, home_weight or 1, place_weight,
         function(d: Drops.Drop): number
             if dead[key(d)] or (away ~= nil and distance(d, away :: Point) <= AWAY_FROM_PICKUP)
@@ -291,13 +291,13 @@ local function drop_candidates(from: Point, lo: number, hi: number, count: numbe
                 return 0
             end
             return if radius > 0 then freshness(d, radius, strength) elseif used_today(d) then 0 else 1
-        end)
+        end, rush)
     local out: { Place } = {}
     for _, d in drops do
         table.insert(out, { name = d.name, x = d.x, y = d.y, z = d.z, front = door_of(d),
             door = if d.home and not d.mailbox then d.door else nil, home = d.home, area = d.area, label = d.label,
             yard = d.yard, gate = d.gate, gate_m = d.gate_m, wait = d.wait, long = d.long,
-            traffic = d.traffic, no_way_in = d.no_way_in })
+            traffic = d.traffic, no_way_in = d.no_way_in, rush = d.rush })
     end
     return out, total, hot
 end
@@ -314,15 +314,18 @@ local function pickups(from: Point, count: number, round: number): { Place }
     return out
 end
 
+-- `rush`: the places are few, so every straight distance a rush ride's route can have, not a ring for one length.
 local WIDE_MIN, WIDE_MAX = 300, 3000
 local function destinations(from: Point, wish: number, pickup: Point?, count: number, skip: { [string]: boolean },
-    wide: boolean): { Place }
+    wide: boolean, rush: boolean): { Place }
     local lo, hi = wish / DETOUR_MAX, wish / DETOUR_MIN
-    if wide then
+    if rush then
+        lo, hi = M.RUSH_MIN / DETOUR_MAX, M.RIDE_MAX / DETOUR_MIN
+    elseif wide then
         lo, hi = WIDE_MIN, math.max(WIDE_MAX, hi)
     end
     local fit, total, hot = drop_candidates(from, lo, hi, count * 2, if wide then 0 else ZONE_RADIUS, ZONE_HEAT,
-        pickup, 1, 1, true)
+        pickup, 1, 1, true, rush)
     local out: { Place } = {}
     for _, p in fit do
         local key = string.format("%d,%d", math.floor(p.x), math.floor(p.y))
@@ -331,8 +334,13 @@ local function destinations(from: Point, wish: number, pickup: Point?, count: nu
             table.insert(out, p)
         end
     end
-    log(string.format("destination search%s: %d drop points fit %.1f km, %d taken (%d drawn not fresh)",
-        if wide then " (wider)" else "", total, wish / 1000, #out, hot))
+    if rush then
+        log(string.format("destination search for a rush ride: %d places within %.1f to %.1f km, %d taken (%d drawn not fresh)",
+            total, lo / 1000, hi / 1000, #out, hot))
+    else
+        log(string.format("destination search%s: %d drop points fit %.1f km, %d taken (%d drawn not fresh)",
+            if wide then " (wider)" else "", total, wish / 1000, #out, hot))
+    end
     return out
 end
 
@@ -503,17 +511,19 @@ function M.pickup_choice(from: Point, homes: boolean): Choice
 end
 
 M.RIDE_MIN, M.RIDE_MAX = 500, 7000
+M.RUSH_MIN = 3000
 
 function M.destination_choice(from: Point, wish: number, pickup: Point?, lo: number, hi: number, wide: boolean?,
-    floor: number?): Choice
+    floor: number?, rush: boolean?): Choice
     local skip: { [string]: boolean } = {}
-    local w = wide == true
-    lo, hi = math.max(lo, M.RIDE_MIN), math.min(hi, M.RIDE_MAX)
-    return choice("destination", from, { lo = lo, hi = hi, wish = wish, ratio_max = 2.2, end_max = 250,
-        len_min = math.max(M.RIDE_MIN, floor or 0), len_max = M.RIDE_MAX,
+    local w, r = wide == true, rush == true
+    local shortest = if r then M.RUSH_MIN else M.RIDE_MIN
+    lo, hi = math.max(lo, shortest), math.min(hi, M.RIDE_MAX)
+    return choice(if r then "rush destination" else "destination", from, { lo = lo, hi = hi, wish = wish, ratio_max = 2.2,
+        end_max = 250, len_min = math.max(shortest, floor or 0), len_max = M.RIDE_MAX,
         rounds = if w then 4 else 3, blind_pick = false, checked_only = true, best_first = w,
         refill = function(_round: number): { Place }
-            return destinations(from, wish, pickup, if w then 12 else 8, skip, w)
+            return destinations(from, wish, pickup, if w then 12 else 8, skip, w, r)
         end })
 end
 

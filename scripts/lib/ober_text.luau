@@ -42,6 +42,8 @@ M.DESTINATION_WORD = { hash = 0xDCA49336, en = "Destination" } :: Label
 M.PICKUP_WORD = { hash = 0xD6E57F1D, en = "Pick-Up" } :: Label
 M.SEARCH = { hash = 0x4C6800C2, en = "SEARCH" } :: Label
 M.CUSTOMER = { hash = 0x5BBBAF27, en = "Customer" } :: Label
+M.TIME = { hash = 0x52A8621D, en = "Time: ~1~" } :: Label
+M.TOO_LATE = { hash = 0x696A7B00, en = "Too late" } :: Label
 
 local KINDS = { [0x61D03EFE] = 0x48B01986 } :: { [number]: number }
 
@@ -218,12 +220,28 @@ local function length(meters: number): string
     return string.format("%.1f km", meters / 1000)
 end
 
-function M.offer(pickup: Where, pickup_m: number?, dest: Where, ride_m: number): string
+function M.offer(pickup: Where, pickup_m: number?, dest: Where, ride_m: number, limit: number?): string
     local from = "~o~" .. (name_of(pickup) or M.get(M.PICKUP_WORD)) .. "~s~"
     if pickup_m ~= nil then
         from ..= " " .. length(pickup_m :: number)
     end
-    return from .. " → ~COLOR_PURPLE~" .. (name_of(dest) or M.get(M.DESTINATION_WORD)) .. "~s~ " .. length(ride_m)
+    local words = from .. " → ~COLOR_PURPLE~" .. (name_of(dest) or M.get(M.DESTINATION_WORD)) .. "~s~ " .. length(ride_m)
+    return if limit ~= nil then "~BLIP_CLOCK~ " .. M.clock(limit :: number) .. "  " .. words else words
+end
+
+function M.clock(seconds: number): string
+    local s = math.max(0, math.ceil(seconds))
+    return string.format("%d:%02d", s // 60, s % 60)
+end
+
+-- The game's "Time: ~1~", its word in the mission's pink.
+function M.time_left(seconds: number): string
+    local template = M.get(M.TIME)
+    local at = string.find(template, "~1~", 1, true)
+    if at == nil then
+        return template .. " " .. M.clock(seconds)
+    end
+    return "~o~" .. string.sub(template, 1, at - 1) .. "~s~" .. M.clock(seconds) .. string.sub(template, at + 3)
 end
 
 local function without(words: string, area: string): (string?, string)
