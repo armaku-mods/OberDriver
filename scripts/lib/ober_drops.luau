@@ -5,10 +5,18 @@
 export type Point = { x: number, y: number, z: number }
 export type Spot = { x: number, y: number, z: number, heading: number, scenario: number }
 export type Yard = { back: Point, spots: { Spot }, hand: boolean }
--- `rush`: the kind of place someone is in a hurry to get to, 0 for none.
+-- `mailbox`: a house whose map data has only its mailbox, given as `door`. `pickup_only`: no door to go in by near
+-- enough (a mailbox house with no house found behind it, a place known by its centre, a door farther than a fare
+-- walks): never a destination. `yard`: a house without a door; its fare goes to a spot on the lot or behind it.
+-- `gate`: a stop on a lane, lot or service road has the point of a public road the route planner starts or ends at
+-- (simulated routes find nothing over those roads; the GPS route does), `gate_m` the metres a cab drives between the two.
+-- `traffic` at the stop: 0 car park or lane, 1 street, 2 main road. `no_way_in`: floor behind the door that the nav mesh does not
+-- join to the ground in front (the game's walk finds no route through): the fare does something outside. `rush`: a
+-- place someone can be in a hurry to get to, by its kind (0 none): only these are destinations of a rush ride.
+-- `hangs`: a place where people who come together stand about first (a bar, a park, a beach).
 export type Drop = { home: boolean, mailbox: boolean, pickup_only: boolean, x: number, y: number, z: number,
     heading: number, door: Point, name: string, area: number, label: number, yard: Yard?, gate: Point?, gate_m: number,
-    wait: Point?, long: number, traffic: number, no_way_in: boolean, rush: number }
+    wait: Point?, long: number, traffic: number, no_way_in: boolean, rush: number, hangs: boolean }
 
 local data = require("ober_drops_all") :: { count: number, homes: number, areas: { number },
     cells: { { [number]: { { any } } } } }
@@ -21,6 +29,12 @@ M.homes = data.homes
 
 vise.log(string.format("ober: %d drop points (%d houses, %d places)", M.count, M.homes, M.count - M.homes))
 
+-- Kinds: 0 place, 1 house, 2 house with only a mailbox, 3 place and 4 house without a door near enough, 5 house
+-- without a door (spots on its lot, a point behind it). Fields after the area: name label (0 for a house), gate,
+-- back, spots, 1 when the back point was set by hand, where a fare waits at a pickup, the label of the game's longer
+-- name for the place, the stop's traffic + 1 (left out for a street), 1 for no way in by the door, the kind of place a
+-- rush ride goes to (1 hospital or doctor, 2 police or fire station, 3 office, 4 station, terminal, ferry or airfield,
+-- 5 bar, 6 theatre, stadium or casino, 7 church, 8 hotel, 9 bank), 1 where a group stands about first. Open grounds (the mud club) are of kind 5 with a name.
 local function is_home(kind: number): boolean
     return kind == 1 or kind == 2 or kind == 4 or kind == 5
 end
@@ -59,6 +73,7 @@ local function drop_of(r: { any }): Drop
         traffic = (r[17] or 2) - 1,
         no_way_in = r[18] == 1,
         rush = r[19] or 0,
+        hangs = r[20] == 1,
     }
 end
 
@@ -89,10 +104,28 @@ function M.area_at(p: Point): number
     return best
 end
 
--- Only the drawn ones are checked, so a ring of a thousand points stays within one run's budget.
+-- Whether a row of the data belongs into a draw.
+export type Only = ({ any }) -> boolean
+
+-- A place where people who come together stand about.
+function M.hangs(row: { any }): boolean
+    return row[20] == 1
+end
+
+-- A house whose own door one can go in by.
+function M.home_with_door(row: { any }): boolean
+    return row[1] == 1 and row[18] ~= 1
+end
+
+-- Up to `count` drop points whose stop lies lo..hi metres (straight) from `from`, drawn at random, a house with weight
+-- `home_weight` and a place with `place_weight` (a kind of weight 0 is not in the ring). `fresh` gives each drawn one 0
+-- (never) to 1: a point below 1 is taken with that chance, else kept aside and only taken, freshest first, when too few
+-- others are left. Only the drawn ones are checked, so a ring of a thousand points stays within one run's budget. Also
+-- how many lay in the ring and how many drawn ones were set aside. `rush`: only the places a rush ride goes to are in
+-- the ring. `only`: tells of a row whether it is in the ring at all.
 type Aside = { drop: Drop, f: number }
 function M.sample(from: Point, lo: number, hi: number, count: number, home_weight: number, place_weight: number,
-    fresh: (Drop) -> number, rush: boolean?): ({ Drop }, number, number)
+    fresh: (Drop) -> number, rush: boolean?, only: Only?): ({ Drop }, number, number)
     local rows: { { any } } = {}
     local weights: { number } = {}
     local sum = 0
@@ -109,7 +142,7 @@ function M.sample(from: Point, lo: number, hi: number, count: number, home_weigh
                         local dx, dy = row[2] - fx, row[3] - fy
                         local d2 = dx * dx + dy * dy
                         local w = if rush and (row[19] or 0) == 0 then 0 elseif is_home(row[1]) then home_weight else place_weight
-                        if d2 >= lo2 and d2 <= hi2 and w > 0 then
+                        if d2 >= lo2 and d2 <= hi2 and w > 0 and (only == nil or (only :: Only)(row)) then
                             table.insert(rows, row)
                             table.insert(weights, w)
                             sum += w

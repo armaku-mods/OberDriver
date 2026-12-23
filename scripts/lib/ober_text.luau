@@ -14,6 +14,8 @@ export type Label = { hash: number, en: string }
 
 M.GO_TO = { hash = 0x5450C31F, en = "Go to ~o~~1~~s~" } :: Label
 M.GO_TO_LOCATION = { hash = 0x2446B0AD, en = "Go to the ~o~location~s~" } :: Label
+-- The way to a stop before the last of a ride with several; the game has no third.
+M.TO_STOPS = { { hash = 0xF6E5239D, en = "Go to ~o~location one~s~" }, { hash = 0x2FD9A0A7, en = "Go to ~o~location two~s~" } } :: { Label }
 M.STOP_VEHICLE = { hash = 0x8429311E, en = "Stop the vehicle" } :: Label
 M.GET_BACK_IN = { hash = 0x944AD1B2, en = "Get back in the ~o~vehicle~s~" } :: Label
 M.DRIVER_SEAT = { hash = 0x2137B4D3, en = "Get in the driver seat" } :: Label
@@ -220,15 +222,29 @@ local function length(meters: number): string
     return string.format("%.1f km", meters / 1000)
 end
 
-function M.offer(pickup: Where, pickup_m: number?, dest: Where, ride_m: number, limit: number?): string
+-- A ride offer on one line, the way it runs: "<pickup> 0.6 km → <destination> 3.4 km", the pickup in the mission pink
+-- and the destination in purple, as their marks on the map (the game's own colour tokens). A point without words (a
+-- label not loaded) goes by the game's word for it ("Pick-Up", "Destination"). `limit`: a rush ride, the game's clock
+-- icon and the seconds it may take in front. `stops`: a ride with several stops, the game's group icon in front (`dest`
+-- the last stop); how many people or stops is not told.
+function M.offer(pickup: Where, pickup_m: number?, dest: Where, ride_m: number, limit: number?, stops: boolean?): string
     local from = "~o~" .. (name_of(pickup) or M.get(M.PICKUP_WORD)) .. "~s~"
     if pickup_m ~= nil then
         from ..= " " .. length(pickup_m :: number)
     end
     local words = from .. " → ~COLOR_PURPLE~" .. (name_of(dest) or M.get(M.DESTINATION_WORD)) .. "~s~ " .. length(ride_m)
+    if stops then
+        return "~BLIP_AMBIENT_TOGETHER~ " .. words
+    end
     return if limit ~= nil then "~BLIP_CLOCK~ " .. M.clock(limit :: number) .. "  " .. words else words
 end
 
+-- "Go to location one", "two": the line on the way to that stop of a ride with several, not to its last.
+function M.to_stop(k: number): string
+    return M.get(M.TO_STOPS[math.clamp(k, 1, #M.TO_STOPS)])
+end
+
+-- Seconds as "4:05".
 function M.clock(seconds: number): string
     local s = math.max(0, math.ceil(seconds))
     return string.format("%d:%02d", s // 60, s % 60)

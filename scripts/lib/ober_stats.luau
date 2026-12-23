@@ -100,19 +100,31 @@ local function save()
     end
 end
 
-function M.add(meters: number, money: number, area_label: number, fare_m: number, fare_s: number)
-    local s = M.now
-    s.rides += 1
-    s.meters += meters
+local function earned(s: Stats, money: number)
     s.money += money
-    s.fare_m += fare_m
-    s.fare_s += fare_s
     local day = game_day()
     if day ~= s.day then
         s.day, s.day_rides, s.day_money = day, 0, 0
     end
-    s.day_rides += 1
     s.day_money += money
+end
+
+-- Paid at a stop on the way: the ride itself counts at its last stop (`add`).
+function M.earn(money: number)
+    earned(M.now, money)
+    save()
+end
+
+-- A finished ride (to a drop-off in the area of `area_label`, 0 for none; `fare_m` driven in `fare_s` with the fare
+-- aboard): added and handed to the save.
+function M.add(meters: number, money: number, area_label: number, fare_m: number, fare_s: number)
+    local s = M.now
+    earned(s, money)
+    s.rides += 1
+    s.meters += meters
+    s.fare_m += fare_m
+    s.fare_s += fare_s
+    s.day_rides += 1
     if area_label ~= 0 then
         s.areas[area_label] = (s.areas[area_label] or 0) + 1
     end

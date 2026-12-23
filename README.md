@@ -2,7 +2,7 @@
 
 # Ober Driver
 
-**v0.6.0.** A ride-hailing job on the phone: start a shift in the Ober Driver app and drive fares in almost any
+**v0.7.0.** A ride-hailing job on the phone: start a shift in the Ober Driver app and drive fares in almost any
 vehicle.
 
 This started as a revival of the old taxi job. A ride-hailing app suits today better, so it became Ober.
@@ -16,10 +16,11 @@ This started as a revival of the old taxi job. A ride-hailing app suits today be
   more).
 - **Fares that act like people in the game:** they wait outside or come out of the door, greet you, find their way
   to your car and back home, and react to what happens around them and to how you treat them.
-- **Mixed rides** from 0.5 to 7 km, with route, map marks, distance and turn indicators above the minimap, like a
-  mission.
+- **Mixed rides** from 0.5 to 7 km with up to three fares, depending on your vehicle, with route, map marks, distance and
+  turn indicators above the minimap, like a mission.
+- **Group rides:** now and then your fares get out at different stops. You get paid at each one.
 - **Rush rides:** now and then a fare is in a hurry. In time the tip is bigger, too late there is none.
-- **Pay and tips** for a quick and careful ride, to your BuckMe account or in cash.
+- **Pay and tips** for a quick and careful ride, more in an expensive car, to your BuckMe account or in cash.
 - **Stats per save:** totals, today's rides, average speed with a fare aboard, most visited area.
 
 ## How to play
@@ -29,7 +30,8 @@ This started as a revival of the old taxi job. A ride-hailing app suits today be
 3. The next offer follows until you end the shift in the app.
 
 Stay near your car: leave it for too long and you lose the ride, walk too far away and your shift ends.
-Keep a fare waiting for too long and they leave. A wrecked car ends the shift too, and so does pulling a fare out.
+Keep a fare waiting for too long and they leave. Drive off with only some of your fares aboard and you lose the ride.
+A wrecked car ends the shift too, and so does pulling a fare out.
 
 ## Requirements
 
@@ -44,6 +46,11 @@ Keep a fare waiting for too long and they leave. A wrecked car ends the shift to
 
 Uninstall: delete `scripts/ober_driver.luau`, `scripts/lib/ober_*.luau`, `scripts/media/ober_*.png`,
 `scripts/media/Inter-LICENSE.txt`, `scripts/media/NotoSansCJK-LICENSE.txt` and `scripts/.data/ober_driver.json`.
+
+## Known issues
+
+- **Ober is missing on the phone:** another mod that adds its own app icon can keep VISE from adding Ober's. Confirmed
+  with AUTOVICE: move its `larp_phone_web.dll` out of the `mods` folder. For now it is one or the other.
 
 ## Credits and licenses
 

@@ -8,7 +8,7 @@ export type Point = { x: number, y: number, z: number }
 export type Yard = Drops.Yard
 export type Place = { name: string, x: number, y: number, z: number, front: Point?, door: Point?, home: boolean?,
     area: number?, label: number?, yard: Drops.Yard?, gate: Point?, gate_m: number?, wait: Point?, long: number?,
-    traffic: number?, no_way_in: boolean?, rush: number? }
+    traffic: number?, no_way_in: boolean?, rush: number?, hangs: boolean? }
 
 local M = {}
 
@@ -282,8 +282,12 @@ local function mark_dead(p: Point)
     dead[key(p)] = true
 end
 
+-- Drop points (houses and places of the map data, at the kerb of a mainland road) in a ring, not known to have no
+-- route, fresh ones first (freshness by marks within `radius`, none with 0), as places of the pick; `away` keeps
+-- them off a point (the pickup). Also how many lay in the ring and how many were set aside as not fresh. `rush`: only
+-- the places a rush ride goes to; `only`: only the rows it is true for.
 local function drop_candidates(from: Point, lo: number, hi: number, count: number, radius: number, strength: number,
-    away: Point?, place_weight: number, home_weight: number?, with_door: boolean?, rush: boolean?): ({ Place }, number, number)
+    away: Point?, place_weight: number, home_weight: number?, with_door: boolean?, rush: boolean?, only: Drops.Only?): ({ Place }, number, number)
     local drops, total, hot = Drops.sample(from, lo, hi, count, home_weight or 1, place_weight,
         function(d: Drops.Drop): number
             if dead[key(d)] or (away ~= nil and distance(d, away :: Point) <= AWAY_FROM_PICKUP)
@@ -291,21 +295,27 @@ local function drop_candidates(from: Point, lo: number, hi: number, count: numbe
                 return 0
             end
             return if radius > 0 then freshness(d, radius, strength) elseif used_today(d) then 0 else 1
-        end, rush)
+        end, rush, only)
     local out: { Place } = {}
     for _, d in drops do
         table.insert(out, { name = d.name, x = d.x, y = d.y, z = d.z, front = door_of(d),
             door = if d.home and not d.mailbox then d.door else nil, home = d.home, area = d.area, label = d.label,
             yard = d.yard, gate = d.gate, gate_m = d.gate_m, wait = d.wait, long = d.long,
-            traffic = d.traffic, no_way_in = d.no_way_in, rush = d.rush })
+            traffic = d.traffic, no_way_in = d.no_way_in, rush = d.rush, hangs = d.hangs })
     end
     return out, total, hot
 end
 
-local function pickups(from: Point, count: number, round: number): { Place }
+-- Pickup candidates of one round: places weigh more (walkers there, whose outfit a spawned fare takes). `hangs`: only places where
+-- people stand about together; they are few, so a round with a single one counts.
+local function pickups(from: Point, count: number, round: number, hangs: boolean): { Place }
     local r = PICKUP_ROUNDS[round]
     local out, total, hot = drop_candidates(from, r.min, r.max, count, SPOT_RADIUS, SPOT_HEAT, nil, 3,
-        if with_homes then 1 else 0)
+        if with_homes then 1 else 0, nil, nil, if hangs then Drops.hangs else nil)
+    if hangs then
+        log(string.format("pickup search where people stand about (%d-%d m): %d of %d (%d drawn not fresh)", r.min, r.max, #out, total, hot))
+        return out
+    end
     if total < POOL_MIN and round < #PICKUP_ROUNDS then
         log(string.format("pickup search (%d-%d m): %d points, under %d: the next round", r.min, r.max, total, POOL_MIN))
         return {}
@@ -494,20 +504,26 @@ function M.cancel(c: Choice?)
     end
 end
 
-function M.pickup_choice(from: Point, homes: boolean): Choice
+-- The pickup: the first candidate, nearest rounds first, whose route ends at it without a long detour (a highway
+-- or the far side of water); none when no drop point lies within 5 km or no start around the cab plans a route (an
+-- unchecked pickup may have no walk for the fare at all). `hangs`: a place where people stand about together, in the first two
+-- rounds only and never over a longer route than theirs (1.8 km).
+local HANGS_ROUNDS = 2
+function M.pickup_choice(from: Point, homes: boolean, hangs: boolean?): Choice
     with_homes = homes
     if not homes then
         log("no outfit donor yet: pickups at places only")
     end
     -- The player drives a pickup's route: its length alone counts, not how far it strays from the straight line.
     local function refill(round: number): { Place }
-        return pickups(from, PICKUPS_PER_ROUND, round)
+        return pickups(from, PICKUPS_PER_ROUND, round, hangs == true)
     end
     local function hi_of(round: number): number
         return PICKUP_ROUNDS[round].route
     end
     return choice("pickup", from, { lo = 0, hi = math.huge, wish = 500, ratio_max = math.huge, end_max = 150,
-        rounds = #PICKUP_ROUNDS, blind_pick = false, best_first = true, refill = refill, hi_of = hi_of })
+        rounds = if hangs then HANGS_ROUNDS else #PICKUP_ROUNDS, len_max = if hangs then PICKUP_ROUNDS[HANGS_ROUNDS].route else nil,
+        blind_pick = false, checked_only = hangs, best_first = true, refill = refill, hi_of = hi_of })
 end
 
 M.RIDE_MIN, M.RIDE_MAX = 500, 7000
@@ -524,6 +540,31 @@ function M.destination_choice(from: Point, wish: number, pickup: Point?, lo: num
         rounds = if w then 4 else 3, blind_pick = false, checked_only = true, best_first = w,
         refill = function(_round: number): { Place }
             return destinations(from, wish, pickup, if w then 12 else 8, skip, w, r)
+        end })
+end
+
+-- A stop of a ride with several (ober_stops): a house one can go in at whose route from `from` is lo..hi long, never another length,
+-- and whose place `fits`.
+local STOPS_PER_ROUND, STOP_ROUNDS = 6, 2
+function M.stop_choice(from: Point, lo: number, hi: number, fits: (Point) -> boolean): Choice
+    local had: { [string]: boolean } = {}
+    local function only(row: { any }): boolean
+        if not Drops.home_with_door(row) then
+            return false
+        end
+        local p = { x = row[2] / 10, y = row[3] / 10, z = row[4] / 10 }
+        return not had[key(p)] and fits(p)
+    end
+    return choice("stop", from, { lo = lo, hi = hi, wish = (lo + hi) / 2, ratio_max = 2.2, end_max = 250, len_min = lo, len_max = hi,
+        rounds = STOP_ROUNDS, blind_pick = false, checked_only = true, best_first = false,
+        refill = function(_round: number): { Place }
+            local out, total, hot = drop_candidates(from, lo / DETOUR_MAX, hi / DETOUR_MIN, STOPS_PER_ROUND, ZONE_RADIUS, ZONE_HEAT, nil, 0, 1,
+                true, nil, only)
+            for _, p in out do
+                had[key(p)] = true
+            end
+            log(string.format("stop search: %d houses fit %.1f to %.1f km, %d taken (%d drawn not fresh)", total, lo / 1000, hi / 1000, #out, hot))
+            return out
         end })
 end
 

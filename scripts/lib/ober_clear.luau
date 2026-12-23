@@ -12,7 +12,7 @@ local M = {}
 type Point = { x: number, y: number, z: number }
 type Piece = { x: number, y: number, z: number, w: number, l: number, h: number }
 export type Box = { pieces: { Piece }, what: string }
-type Held = { handles: { number }, t: number, hold: number }
+type Held = { handles: { number }, at: { Piece }, t: number, hold: number }
 
 local CORRIDOR = 0.3
 -- Lower than LOW: stepped over; a side over BIG: a building part the nav mesh already has.
@@ -232,7 +232,7 @@ end
 function M.block(owner: string, boxes: { Box }, hold: number?): number
     local h = held[owner]
     if h == nil then
-        h = { handles = {}, t = U.clock, hold = hold or HOLD_SECONDS }
+        h = { handles = {}, at = {}, t = U.clock, hold = hold or HOLD_SECONDS }
         held[owner] = h
     end
     local entry = h :: Held
@@ -247,6 +247,7 @@ function M.block(owner: string, boxes: { Box }, hold: number?): number
                 p.h, 0, 0, FLAGS)
             if ok and type(id) == "number" and id ~= -1 then
                 table.insert(entry.handles, id)
+                table.insert(entry.at, p)
                 any = true
             end
         end
@@ -270,6 +271,19 @@ function M.look(owner: string, what: string, points: { Point }, hold: number?): 
     log(string.format("%s: %d objects in the way blocked (%s%s), the walk asked again", what, added,
         table.concat(named, "; "), if #boxes > NAMED then "; ..." else ""))
     return true
+end
+
+-- How many blocks of ours stand, and how far from `p` the nearest one's edge is.
+function M.nearest(p: Point): (number, number)
+    local n, near = 0, math.huge
+    for _, h in held do
+        for _, b in h.at do
+            n += 1
+            local dx, dy = math.max(math.abs(p.x - b.x) - b.w / 2, 0), math.max(math.abs(p.y - b.y) - b.l / 2, 0)
+            near = math.min(near, math.sqrt(dx * dx + dy * dy))
+        end
+    end
+    return n, near
 end
 
 local function remove(id: number)

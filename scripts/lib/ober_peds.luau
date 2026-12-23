@@ -121,14 +121,30 @@ function M.describe(ped: string): string
         tostring(flag("ENTITY::IS_ENTITY_A_MISSION_ENTITY", "h->b", ped)))
 end
 
+-- Who was a fare of ours, by handle: let go they are ordinary people again, but nobody comes in their clothes.
+local served: { [string]: boolean } = {}
+function M.serve(ped: string)
+    for h in served do
+        if not H.entity_exists(h) then
+            served[h] = nil
+        end
+    end
+    served[ped] = true
+end
+
+function M.served(ped: string): boolean
+    return served[ped] == true
+end
+
 local NEAR = 40
--- Nobody at work, no police, no gang: a fare gets the passer-by's model and clothes.
-function M.passer_by(x: number, y: number, z: number, radius: number, cars: boolean?): string?
+-- The nearest ordinary passer-by, whose model and clothes a fare may have: nobody at work, no police, no gang (33 of 178
+-- fares had come in a worker's or policeman's clothes). `cars`: also someone in a vehicle. `but`: models not wanted. Never a former fare.
+function M.passer_by(x: number, y: number, z: number, radius: number, cars: boolean?, but: { [string]: boolean }?): string?
     -- close by first: in town that is a handful of people, and the first who fits ends the search
     for _, r in { math.min(radius, NEAR), radius } do
         for _, ped in nearest(x, y, z, r) do
             local ok, model = pcall(vise.native.call, "ENTITY::GET_ENTITY_MODEL", "h->u64", ped)
-            if ok and Passers[model :: string] and M.ordinary(ped, cars) then
+            if ok and Passers[model :: string] and not (but ~= nil and but[model :: string]) and not served[ped] and M.ordinary(ped, cars) then
                 return ped
             end
         end

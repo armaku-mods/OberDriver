@@ -24,6 +24,9 @@ local Offer = require("ober_offer")
 local Hands = require("ober_hands")
 local Exit = require("ober_exit")
 local Rush = require("ober_rush")
+local Person = require("ober_person")
+local Group = require("ober_group")
+local Stops = require("ober_stops")
 local U = require("ober_util")
 
 local call, log, hud, handle_buffer = U.call, U.log, U.hud, U.handle_buffer
@@ -94,16 +97,16 @@ local BOARD_LIMIT = 30
 local PLAN_AHEAD = 20
 local PORCH_START = 80
 local LEAVE_LIMIT = 10
--- The enter task alone over a long walk runs out of time or into obstacles.
+-- At a stop on the way the ride goes on at the latest this long after all are out, their door shut or not.
+local DOOR_LIMIT = 2
+-- A fare walking out from a door gets in once this close to the stopped cab (the enter task alone over a long
+-- walk ran out of time or into a railing).
 local DOOR_ENTER = 12
 -- A moment of slow rolling is no stop: the fare would step onto the road.
 local STANDS_SECONDS, STANDS_NEAR = 1, 12
 local MOVED_ON, SPOT_LEFT = 3, 4
 local UPPER_FLOOR = Spot.UPPER_FLOOR
 local SOURCE_RANGE = 120
--- SET_PED_CONFIG_FLAG ids: ePedScriptConfigFlags indices of 1.0.2.1.
-local PCF_DISABLE_PANIC_IN_VEHICLE = 69
-local PCF_DONT_CLOSE_VEHICLE_DOOR = 546
 local PASSENGER_DOORS = Fare.PASSENGER_DOORS
 
 type Point = { x: number, y: number, z: number }
@@ -202,6 +205,17 @@ type Job = {
     approach: boolean?,
     approached: boolean?,
     rush: boolean?,
+    -- several people: the others beside `fare` (ober_group), until when `fare` lets those who go round the cab set out first,
+    -- and which of the others the mark is on
+    group: Group.Group?,
+    hold_until: number?,
+    awaited: string?,
+    -- several stops (ober_stops): `dest` is the next one, `outs` who gets out there, `leaves` those told to at the last one and still in
+    -- the cab, `out_since` when all of them were out. `fare` is always one of the last stop.
+    stops: Stops.Chain?,
+    outs: { string }?,
+    leaves: { string }?,
+    out_since: number?,
 }
 
 local job: Job? = nil
@@ -217,13 +231,21 @@ local function next_more(): number
 end
 local UNSEATED_LIMIT = 2
 local DEST_RETRY_WAIT = 3
+-- A ride planned whole before it is offered: a pickup near the cab, then its destination from the pickup (with a
+-- checked route: its length is what the offer shows and what the fare pays for).
+-- `floor`: the way to the pickup, where the ride's band had to be raised to it. `rush`: a rush ride, `limit` the
+-- seconds its offer named. `stops`: a ride with several stops, `dest` the search for the next one, once done the last stop and the whole
+-- way.
 type Plan = { pick: Pick.Choice, dest: Pick.Choice?, wide: boolean, wish: number, lo: number, hi: number,
-    floor: number?, done: boolean, rush: boolean?, limit: number? }
--- After a decline the next offer waits (offer_at): hammering Decline must not spin through the town.
+    floor: number?, done: boolean, rush: boolean?, limit: number?, stops: Stops.Chain? }
+-- `choosing`: the next ride, planned from the destination while a ride runs, or from the cab between rides.
+-- `offered`: a ride offered to the player by its destination (ober_offer), `alt`: the next one, planned while it shows;
+-- after a decline the next offer waits until `offer_at` (`ready` holds it meanwhile), so hammering Decline does not
+-- spin through the town. `searching`: seconds without a ride found. `away`: the driver was out of the cab between rides.
 -- `parting`: when the last ride ended at its stop, until the goodbye there is over.
 type Shift = { cab: string, next_at: number?, choosing: Plan?, offered: Plan?, alt: Plan?, ready: Plan?,
     offer_at: number?, searching: number?, stop: Place?, away: boolean?, parting: number?, seats_at: number?,
-    hands_until: number? }
+    hands_until: number?, donors: number }
 local DECLINE_PAUSE = 3
 local shift: Shift? = nil
 local dismissed: string? = nil
@@ -386,7 +408,8 @@ local function phone_tick(j: Job, fare: string, dt: number, to_stop: number)
     log(string.format("the fare takes the phone out (state %d) after %.0f s of driving", j.phone_look :: number, j.rolled or 0))
 end
 
-local function end_job(text: string?, failed: boolean?, fled: boolean?, dragged: boolean?, angry: boolean?, own: boolean?)
+-- `who`: the one who was dragged out or left by themselves, when it may be another than `fare`.
+local function end_job(text: string?, failed: boolean?, fled: boolean?, dragged: boolean?, angry: boolean?, own: boolean?, who: string?)
     local j = job
     if j == nil then
         return
@@ -414,17 +437,41 @@ local function end_job(text: string?, failed: boolean?, fled: boolean?, dragged:
         Board.forget(j.fare :: string)
         Walk.forget(j.fare :: string)
         Exit.forget(j.fare :: string)
-        if dragged then
+        local other = who ~= nil and who ~= j.fare
+        local inside = false
+        if j.group ~= nil and who ~= j.fare then
+            local oki, yes = call("PED::IS_PED_IN_VEHICLE", "h,h,b,b,b->b", j.fare, j.cab, false, false, false)
+            inside = oki and yes == true
+        end
+        if dragged and not other then
             Fare.dragged(j.fare :: string, j.cab)
-        elseif own then
+        elseif own and not other then
             Fare.own(j.fare :: string)
-        elseif fled then
+        elseif fled and not inside then
             Fare.flee(j.fare :: string)
         else
             -- The last two: the ride broke off on the way; a rush ride's fare runs.
             Fare.release(j.fare :: string, j.cab, j.door_after, j.yard_after, j.home_after, j.no_way_after, j.phase ~= "leave",
                 j.rush and j.phase == "leave")
         end
+    end
+    local g = j.group
+    if g ~= nil then
+        -- a fare who was dragged out goes their own way
+        local lead = if dragged and (who == nil or who == j.fare) then nil else j.fare
+        if who ~= nil and who ~= j.fare then
+            Group.remove(g, who :: string)
+            if dragged then
+                Fare.dragged(who :: string, j.cab)
+            elseif own then
+                Fare.own(who :: string)
+            else
+                Fare.flee(who :: string)
+            end
+        end
+        Group.part(g, lead, if own then "own" elseif fled then "flee" else "release", { door = j.door_after, yard = j.yard_after,
+            home = j.home_after, no_way_in = j.no_way_after, stranded = j.phase ~= "leave" }, j.phase == "leave" and j.dest ~= nil
+            and (j.dest :: Place).hangs == true)
     end
     if exists(j.cab) then
         cab_light(j.cab, true)
@@ -467,72 +514,15 @@ local function stop_shift(text: string?, failed: boolean?)
     end
 end
 
--- A spawned ped is invisible and unclothed until it takes the outfit of a ped of its model.
-local function dress(fare: string, model: string?, source: string?, near: Point): boolean
-    local src = source
-    if src == nil or not exists(src) or model_of(src) ~= model then
-        src = nil
-        for _, p in Peds.walkers(near.x, near.y, near.z, SPAWN_RANGE) do
-            if p ~= fare and model_of(p) == model then
-                src = p
-                break
-            end
-        end
-    end
-    if src == nil then
-        log("no ped of model " .. tostring(model) .. " to copy an outfit from")
-        return false
-    end
-    local okr, coll = call("MISC::_REQUEST_OUTFIT_COLLECTION", "->u32")
-    if not okr or bit32.band(coll :: number, 0xFFFF) == 0xFFFF then
-        log("no outfit collection")
-        return false
-    end
-    local okc, copied = call("MISC::_COPY_APPEARANCE_OF_PED_TO_OUTFIT_COLLECTION", "h,u32->b", src, coll)
-    if not okc or not copied then
-        okc, copied = call("MISC::_COPY_PED_OUTFIT_TO_COLLECTION", "h,u32->b", src, coll)
-    end
-    local applied = false
-    if okc and copied then
-        local oka, a = call("MISC::_FORCE_APPLY_OUTFIT_AND_OVERRIDES_FROM_COLLECTION_TO_PED",
-            "u32,u64,h,u64,u64,u32->b", coll, 0, fare, 0, 0, 0)
-        applied = oka and a == true
-        if not applied then
-            local okb, b = call("MISC::_FORCE_APPLY_OUTFIT_FROM_COLLECTION_TO_PED", "u32,u64,h,u32->b", coll, 0, fare, 0)
-            applied = okb and b == true
-        end
-    end
-    call("MISC::_RELEASE_OUTFIT_COLLECTION", "u32->", coll)
-    call("ENTITY::RESET_ENTITY_ALPHA", "h->", fare)
-    call("ENTITY::SET_ENTITY_VISIBLE", "h,b->", fare, true)
-    log(string.format("outfit copied=%s applied=%s", tostring(copied), tostring(applied)))
-    return applied
-end
-
--- Open grounds are houses in the data but have a name: not a home.
+-- A fare lives there (open grounds count as houses in the data, but have a name): they have the key, and it is their lot.
 local function own_house(p: Place): boolean
     return p.home == true and (p.label or 0) == 0
 end
 
--- In the player's relationship group: let go otherwise, fares attack.
-local function befriend(ped: string)
-    local player = H.player_ped()
-    if player == nil then
-        return
-    end
-    local okp, group = call("PED::GET_PED_RELATIONSHIP_GROUP_HASH", "h->u32", player)
-    local okf, was = call("PED::GET_PED_RELATIONSHIP_GROUP_HASH", "h->u32", ped)
-    if not okp then
-        return
-    end
-    call("PED::SET_PED_RELATIONSHIP_GROUP_DEFAULT_HASH", "h,u32->", ped, group)
-    call("PED::SET_PED_RELATIONSHIP_GROUP_HASH", "h,u32->", ped, group)
-    Mind.remember(ped, if okf then was :: number else nil)
-    log(string.format("fare relationship group %08X -> %08X (the player's)", if okf then was :: number else 0,
-        group :: number))
-end
-
--- A rush ride's fare runs to the cab.
+-- Out of the waiting scenario, for whatever comes next. Once begun it is seen to its end (`unwait_tick`), also when the
+-- cab goes on or the driver gets out meanwhile: else the fare stands without a task. A fare who keeps the phone is not
+-- taken out of it: the next task is given as they are. A rush ride's fare runs: every walk to the cab at this pace
+-- (ober_walk: 2 a run), the enter task at this speed.
 local ENTER_RUN = 2.0
 local function pace_of(j: Job): number?
     return if j.rush then 2 else nil
@@ -559,6 +549,9 @@ local function unwait(j: Job, fare: string): boolean
             log("the fare keeps the phone in the hand")
         end
         return true
+    end
+    if j.group ~= nil then
+        Group.lead_off(j.group, fare)
     end
     j.unwait_at = U.clock
     j.unwaiting = not Fare.unwait(fare)
@@ -639,10 +632,15 @@ local function hail(j: Job, fare: string, cab: string, d: number)
     end
     j.hailed, j.hailed_at = true, U.clock
     log(string.format("the fare greets the cab from %.0f m", d))
-    Voice.say(fare, Voice.FARE_HAILS, 0, H.player_ped())
+    Voice.say(Group.someone(j.group, fare), Voice.FARE_HAILS, 0, H.player_ped())
 end
 
 local function wait_on(j: Job, fare: string): string
+    if j.group ~= nil then
+        local at_it = Group.waits(j.group, fare, j.phone_away or j.noticed)
+        j.on_phone = at_it == Group.BUSY
+        return at_it
+    end
     local how = Fare.wait(fare, j.phone_away or j.noticed, j.rush)
     j.on_phone = how == Fare.ON_PHONE
     return how
@@ -650,19 +648,10 @@ end
 
 local function take_fare(j: Job, ped: string, how: string)
     j.fare = ped
-    call("ENTITY::SET_ENTITY_AS_MISSION_ENTITY", "h,b,b->", ped, true, true)
-    call("PED::SET_BLOCKING_OF_NON_TEMPORARY_EVENTS", "h,b->", ped, true)
-    -- A panicking passenger leaves a moving car.
-    call("PED::SET_PED_CONFIG_FLAG", "h,i32,b->", ped, PCF_DISABLE_PANIC_IN_VEHICLE, true)
-    call("PED::SET_PED_CONFIG_FLAG", "h,i32,b->", ped, PCF_DONT_CLOSE_VEHICLE_DOOR, false)
-    -- As the game's scripts turn gestures on for someone who speaks to the player.
-    call("PED::SET_PED_CAN_PLAY_GESTURE_ANIMS", "h,b,i32->", ped, true, 2)
+    Person.take(ped)
     j.hails = math.random() < HAIL_SHARE
     j.phone_ride = not j.rush and math.random() < PHONE_SHARE
-    j.keeps_phone = math.random() < PHONE_KEEP
-    befriend(ped)
-    -- A spawned ped without a task hangs a little above the ground until it gets one.
-    call("ENTITY::PLACE_ENTITY_ON_GROUND_PROPERLY", "h,b->b", ped, false)
+    j.keeps_phone = j.group == nil and math.random() < PHONE_KEEP
     local how_wait: string
     local spot = j.spot
     local born = position(ped)
@@ -704,12 +693,20 @@ local function draw_wish(): (Band, number)
     return band, band.lo + math.random() * (band.hi - band.lo)
 end
 
--- Far from the player the road nodes may not be loaded: one start at the pickup itself then.
-local function plan_ride(from: Point, rush: boolean?): Plan
+-- The next ride, planned whole: a pickup around `from`, then its destination from the pickup, so the offer can name
+-- where the ride goes and how long it is. Far from the player the road nodes may not be loaded: one start at the
+-- pickup itself then.
+-- `rush`: a rush ride, any length from Pick.RUSH_MIN on; it takes no card of the deck. `seats`: a ride with several stops for a cab with
+-- that many of a fare's seats, from a place where people stand about together.
+local function plan_ride(from: Point, rush: boolean?, seats: number?): Plan
     math.randomseed(math.floor(U.clock * 1000 + from.x * 7 + from.y * 13) + Pick.session * 7919)
     if rush then
         return { pick = Pick.pickup_choice(from, Donor.get() ~= nil), dest = nil, wide = false,
             wish = (Pick.RUSH_MIN + Pick.RIDE_MAX) / 2, lo = Pick.RUSH_MIN, hi = Pick.RIDE_MAX, done = false, rush = true }
+    end
+    if seats ~= nil then
+        return { pick = Pick.pickup_choice(from, Donor.get() ~= nil, true), dest = nil, wide = false, wish = Pick.RIDE_MAX / 2, lo = Pick.RIDE_MIN,
+            hi = Pick.RIDE_MAX, done = false, stops = Stops.new(Group.draw(seats, true)) }
     end
     local band, wish = draw_wish()
     return { pick = Pick.pickup_choice(from, Donor.get() ~= nil), dest = nil, wide = false, wish = wish,
@@ -734,6 +731,19 @@ local function ride_over_way(p: Plan, way: number?)
     log(string.format("%.1f km to the pickup: the ride at least as long, wish %.1f km", way / 1000, p.wish / 1000))
 end
 
+-- The plan of a ride with several stops ends where its last stop is.
+local function ends(p: Plan)
+    local s, c = p.stops :: Stops.Chain, p.dest :: Pick.Choice
+    c.result, c.length = Stops.last(s).place, Stops.length(s)
+end
+
+-- What was to be another kind of ride is an ordinary one from this pickup.
+local function ordinary(p: Plan)
+    local band, wish = draw_wish()
+    p.rush, p.stops, p.lo, p.hi, p.wish, p.floor, p.dest = nil, nil, band.lo, band.hi, wish, nil, nil
+end
+
+-- No destination with a route from the pickup: once more at any distance, then the plan has none.
 local function plan_tick(p: Plan, dt: number)
     if p.done then
         return
@@ -746,12 +756,22 @@ local function plan_tick(p: Plan, dt: number)
     end
     local pickup = p.pick.result
     if pickup == nil then
+        if p.stops ~= nil then
+            log("no place where people stand about in reach: an ordinary ride")
+            local o = plan_ride(p.pick.from)
+            p.pick, p.stops, p.lo, p.hi, p.wish = o.pick, nil, o.lo, o.hi, o.wish
+            return
+        end
         p.done = true
         return
     end
     local d = p.dest
     if d == nil then
         local q = pickup :: Place
+        if p.stops ~= nil then
+            p.dest = Stops.search(p.stops, q)
+            return
+        end
         ride_over_way(p, p.pick.length)
         if p.rush then
             local c = Pick.destination_choice(start_from(q, q), p.wish, q, p.lo, p.hi, false, p.floor, true)
@@ -772,9 +792,22 @@ local function plan_tick(p: Plan, dt: number)
     if not c.done then
         return
     end
+    if p.stops ~= nil then
+        local how = Stops.take(p.stops, c)
+        if how == "done" then
+            ends(p)
+            p.done = true
+        elseif how == "more" then
+            p.dest = nil
+        else
+            ordinary(p)
+            log(string.format("no two stops from the pickup %s: an ordinary ride", (pickup :: Place).name))
+        end
+        return
+    end
     if p.rush and (c.result == nil or c.length == nil) then
-        local band, wish = draw_wish()
-        p.rush, p.lo, p.hi, p.wish, p.floor, p.dest = nil, band.lo, band.hi, wish, nil, nil
+        -- no place a rush ride goes to has a route of its length from this pickup: an ordinary ride from it
+        ordinary(p)
         log(string.format("no destination for a rush ride from the pickup %s: an ordinary ride", (pickup :: Place).name))
         return
     end
@@ -796,7 +829,14 @@ local function start_ride(cab: string, p: Plan)
     if here == nil then
         return
     end
+    -- a rush ride is one person's: three take too long to get in
+    local free = #Cabs.free_seats(cab, nil)
+    local people = if p.rush or Cabs.is_bike(cab) then 1 elseif p.stops ~= nil then math.clamp((p.stops :: Stops.Chain).people, 1, math.max(1, free))
+        else Group.draw(free)
+    log(string.format("%d people ride along, %d seats free%s", people, free, if p.rush then " (a rush ride)"
+        elseif p.stops ~= nil then string.format(" (%d stops)", #(p.stops :: Stops.Chain).stops) else ""))
     job = {
+        group = if people > 1 then Group.new(people, cab) else nil,
         phase = "pickup",
         cab = cab,
         pickup = pickup,
@@ -814,6 +854,7 @@ local function start_ride(cab: string, p: Plan)
         nobody_said = false,
         walking = false,
         rush = p.rush,
+        stops = p.stops,
     }
     if shift ~= nil then
         (shift :: Shift).stop = pickup
@@ -828,14 +869,22 @@ local function start_ride(cab: string, p: Plan)
     Line.leg(Text.go_to(pickup, here))
 end
 
-local function begin_pickup(sh: Shift, from: Point, rush: boolean?)
-    sh.choosing = plan_ride(from, rush)
+local function begin_pickup(sh: Shift, from: Point, rush: boolean?, seats: number?)
+    sh.choosing = plan_ride(from, rush, seats)
 end
 
+-- The ride after this one, planned ahead from its destination while it runs: by a draw a rush ride or one with several
+-- stops, that one never twice in a row and only for a cab with two of a fare's seats (who sits in them now is on their
+-- way out; how many are free is looked at when it is offered).
 local function plan_ahead(sh: Shift, dest: Place)
     local rush = math.random() < RUSH_SHARE
-    begin_pickup(sh, start_from(dest, dest), rush)
-    log(if rush then "next ride planned ahead from the destination: a rush ride" else "next ride planned ahead from the destination")
+    local seats: number? = nil
+    if not rush and (job == nil or (job :: Job).stops == nil) and Stops.draws(RUSH_SHARE) then
+        local n = #Cabs.fare_seats(sh.cab)
+        seats = if n >= 2 then n else nil
+    end
+    begin_pickup(sh, start_from(dest, dest), rush, seats)
+    log("next ride planned ahead from the destination" .. (if rush then ": a rush ride" elseif seats ~= nil then ": one with several stops" else ""))
 end
 
 -- At a stop the cab plans from that stop's gate: from the end of a track every route comes back empty.
@@ -846,6 +895,14 @@ end
 -- No route on the map: it would run from the cab, not from the pickup.
 local function offer(sh: Shift, p: Plan)
     local here = position(sh.cab)
+    local s = p.stops
+    if s ~= nil then
+        Stops.seats(s :: Stops.Chain, #Cabs.free_seats(sh.cab, nil))
+        ends(p)
+        if #(s :: Stops.Chain).stops < 2 then
+            s, p.stops = nil, nil
+        end
+    end
     local pickup, dest, length = planned(p)
     local q, d = pickup :: Place, dest :: Place
     sh.offered = p
@@ -856,10 +913,19 @@ local function offer(sh: Shift, p: Plan)
     local limit = if p.rush then Pay.limit(length :: number, p.pick.length) else nil
     p.limit = limit
     log(string.format("offer: %s %.1f km to %s at %.1f %.1f, pickup %s at %.1f %.1f (%s from the cab)",
-        if limit ~= nil then string.format("rush ride (a place of kind %d, limit %.0f s)", d.rush or 0, limit) else "ride",
+        if limit ~= nil then string.format("rush ride (a place of kind %d, limit %.0f s)", d.rush or 0, limit)
+            elseif s ~= nil then string.format("ride with %d stops for %d people", #(s :: Stops.Chain).stops, (s :: Stops.Chain).people) else "ride",
         (length :: number) / 1000, d.name, d.x, d.y, q.name, q.x, q.y,
         if p.pick.length ~= nil then string.format("%.1f km", (p.pick.length :: number) / 1000) else "?"))
-    Offer.start(Text.offer(q, p.pick.length, d, length :: number, limit), q, d)
+    if s ~= nil then
+        for i = 1, #s.stops - 1 do
+            Pick.mark(s.stops[i].place)
+        end
+        log("stops: " .. Stops.words(s))
+    end
+    -- the second mark is the next stop's, not the last one's
+    Offer.start(Text.offer(q, p.pick.length, d, length :: number, limit, s ~= nil), q,
+        if s ~= nil then s.stops[1].place else d)
     if sh.alt == nil and here ~= nil then
         sh.alt = plan_ride(from_cab(sh, here :: Point))
     end
@@ -910,6 +976,10 @@ local function choose_pickup(sh: Shift, dt: number)
         sh.next_at = U.clock + NEXT_DELAY
         return
     end
+    if p.stops ~= nil then
+        -- how many come goes by the free seats: not before the ones of the ride before are out of theirs
+        sh.offer_at = math.max(sh.offer_at or 0, sh.seats_at or 0)
+    end
     if U.clock < (sh.offer_at or 0) then
         sh.ready = p
         return
@@ -927,7 +997,8 @@ local function start_shift()
         log("no shift: " .. tostring(why))
         return
     end
-    shift = { cab = cab, next_at = U.clock + FIRST_FARE_DELAY, hands_until = U.clock + HANDS_AT_START }
+    shift = { cab = cab, next_at = U.clock + FIRST_FARE_DELAY, hands_until = U.clock + HANDS_AT_START, donors = math.clamp(#Cabs.fare_seats(cab), 1, 3) }
+    -- a longer title would drag
     hud(6, Text.TITLE, 4)
     Line.hold(4.5)
     log("shift started")
@@ -1091,6 +1162,15 @@ local function make_fare(j: Job): boolean
         if j.spawn_at == nil and cab_at ~= nil and distance(cab_at, spot) < Spot.SPAWN_GAP then
             j.spawn_at = Spot.away_spawn(spot, cab_at, j.door_at)
         end
+        local place = if j.group ~= nil then Group.lead_place(j.group) else nil
+        if place ~= nil and j.group ~= nil then
+            if j.spawn_at ~= nil then
+                Group.comes_from(j.group, j.spawn_at :: Point)
+                place = Group.lead_place(j.group) or place
+            end
+            j.spot = place :: Point
+            spot = place :: Point
+        end
         local before: { [string]: boolean } = {}
         local born = j.spawn_at or spot
         local t1 = vise.time.clock()
@@ -1100,7 +1180,7 @@ local function make_fare(j: Job): boolean
         j.before = before
         local t2 = vise.time.clock()
         local okc, queued = call("VISE::_CREATE_PED", "u64,v3,f32->i32", model, born.x, born.y, born.z,
-            street_heading(j, born))
+            if place ~= nil and j.spawn_at == nil then math.deg(place.h) % 360 else street_heading(j, born))
         local t3 = vise.time.clock()
         if t3 - t0 > 0.004 then
             log(string.format("making the fare took %.1f ms: whose clothes %.1f, where to appear %.1f, who is there %.1f, VISE's create %.1f",
@@ -1155,13 +1235,13 @@ local function walk_round(j: Job, fare: string, cab: string, seat: number, side:
             return true
         end
     end
-    if Board.around(fare, cab, side, pace_of(j)) then
+    if Board.around(fare, cab, side, Cabs.door_of_seat(cab, seat), pace_of(j)) then
         j.around = seat
         log(string.format("fare walks around the cab to seat %d", seat))
         return true
     end
     j.round = (j.round or 0) + 1
-    local door = Board.beside(cab, side)
+    local door = Board.beside(cab, side, Cabs.door_of_seat(cab, seat))
     if (j.round :: number) <= ROUND_TRIES and door ~= nil and Walk.start(fare, door :: Point, 0.3, false, nil, pace_of(j)) then
         j.approach = true
         log(string.format("no end of the cab is free: the game's own walk to its %s side", side))
@@ -1269,26 +1349,148 @@ local function fare_state(fare: string, cab: string): string
         if fp then fp.y else 0, if fp then fp.z else 0)
 end
 
--- Garage doors give every passenger of the player's car this task (53): a riding fare cancels it.
-local TASK_LEAVE_ANY_VEHICLE = 53
-local function keep_seated(fare: string)
-    local ok, st = call("TASK::GET_SCRIPT_TASK_STATUS", "h,i32->i32", fare, TASK_LEAVE_ANY_VEHICLE)
-    if ok and (st == 0 or st == 1) then
-        call("TASK::CLEAR_PED_TASKS", "h,b->", fare, false)
-        log(string.format("fare told to leave the cab by the game (task status %d): cancelled", st))
-    end
-end
-
+-- Where the ride goes now, on the line; on foot it waits for the driver to be back (M.back).
 local function leg_line(j: Job)
     if not Seat.inside then
         return
     end
     local here = position(j.cab)
     if j.phase == "ride" then
-        Line.leg(Text.ride_to(j.dest :: Place, here))
+        local s = j.stops
+        Line.leg(if s ~= nil and Stops.after(s) ~= nil then Text.to_stop(s.made + 1) else Text.ride_to(j.dest :: Place, here))
     elseif j.phase == "pickup" or j.phase == "find" or j.phase == "wait" then
         Line.leg(Text.go_to(j.pickup, here))
     end
+end
+
+-- The fare or one of those with them (`who`) is out of the seat on the way.
+local function out_on_the_way(j: Job, who: string, at: Point)
+    log("fare out on the way: " .. fare_state(who, j.cab))
+    local _, fleeing = call("PED::IS_PED_FLEEING", "h->b", who)
+    local _, fighting = call("PED::IS_PED_IN_COMBAT", "h,h->b", who, H.player_ped() or who)
+    local fp = position(who)
+    local freed = j.loose == true or (j.loose_at ~= nil and U.clock - (j.loose_at :: number) < LOOSE_MEMORY)
+    if fleeing or fighting or freed then
+        local me = H.player_ped()
+        local mp = if me ~= nil then position(me) else nil
+        log(string.format("the fare left the cab by themselves (fleeing %s, fighting %s, their events free %s, the driver %s m from the cab): the game's from here",
+            tostring(fleeing), tostring(fighting), tostring(freed), if mp ~= nil then string.format("%.0f", distance(at, mp)) else "?"))
+        end_job(Text.get(Text.TRIP_CANCELED), true, true, nil, nil, true, who)
+        return
+    end
+    if fp == nil or distance(at, fp) > REBOARD_RANGE then
+        log(string.format("no boarding again: fleeing %s, fighting %s, %s m away", tostring(fleeing),
+            tostring(fighting), if fp ~= nil then string.format("%.0f", distance(at, fp)) else "?"))
+        end_job(Text.get(Text.TRIP_CANCELED), true)
+        return
+    end
+    -- Calm and near: wait for the cab to stop beside them, then they get in again.
+    j.phase = if who == j.fare then "wait" else "board"
+    j.unseated = 0
+    j.stood = 0
+    Marks.target(Marks.STYLE_FARE, fp :: Point, who, Marks.NAME_FARE)
+end
+
+-- The fare sits, one of the others does not yet: the mark is on that one.
+local function others_awaited(j: Job, fare: string)
+    Person.keep_seated(fare)
+    j.timer, j.hold_until = 0, nil
+    local out = Group.others(j.group :: Group.Group, true)[1]
+    local p = if out ~= nil then position(out) else nil
+    if p ~= nil and j.awaited ~= out then
+        j.awaited = out
+        Marks.target(Marks.STYLE_FARE, p :: Point, out, Marks.NAME_FARE)
+        Marks.end_route()
+    end
+end
+
+-- With the driver out of the cab the events of those aboard are free, back in it they are blocked again.
+local function loosen(j: Job, fare: string)
+    if Seat.inside == (j.loose == true) then
+        j.loose, j.loose_at = not Seat.inside, U.clock
+        call("PED::SET_BLOCKING_OF_NON_TEMPORARY_EVENTS", "h,b->", fare, not j.loose)
+        for _, o in if j.group ~= nil then Group.others(j.group) else {} do
+            call("PED::SET_BLOCKING_OF_NON_TEMPORARY_EVENTS", "h,b->", o, not j.loose)
+        end
+        log(if j.loose then "the driver is out of the cab: the fare's events are free"
+            else "the driver is back in the cab: the fare's events are blocked again")
+    end
+end
+
+-- Nothing from the seat. The fare says goodbye the moment they are out, still at the cab, and now and then raises a
+-- hand; they never thank as well. The driver answers once that line is over: a thanks only for a tip of half the
+-- highest or more, else a goodbye (`stop_answer`).
+local function goodbye(says: string, tip: number, fare_price: number)
+    local driver = H.player_ped()
+    local turns: { Turn } = { { who = "fare", ped = says, context = Voice.FARE_BYE, to = driver, hand = true, out = says } }
+    if driver ~= nil then
+        table.insert(turns, { who = "driver", ped = driver, context = stop_answer(driver, says, tip, fare_price), to = says,
+            gap = BYE_GAP })
+    end
+    Voice.talk("goodbye", turns)
+end
+
+local function people_of(j: Job): number
+    return if j.group ~= nil then #Group.others(j.group) + 1 else 1
+end
+
+-- On to the next stop of a ride with several.
+local function to_next_stop(j: Job, s: Stops.Chain)
+    local stop = Stops.now(s)
+    j.dest = stop.place
+    j.phase, j.timer, j.unseated, j.stood, j.stand_warned = "ride", 0, 0, 0, nil
+    j.walk_planned, j.outs, j.out_since = nil, nil, nil
+    Line.off("stop")
+    Marks.target(Marks.STYLE_PLACE, stop.place, nil, Marks.NAME_DEST)
+    log(string.format("stop %d of %d: %s at %.1f %.1f, %.1f km from the last, %d get out there", s.made + 1, #s.stops, stop.place.name,
+        stop.place.x, stop.place.y, stop.m / 1000, stop.out))
+    leg_line(j)
+end
+
+-- A stop on the way: paid at once, and who gets out here is ober_fare's from the first moment, on their way home as any
+-- fare whatever becomes of the ride. The others stay seated without being told.
+local function stop_on_the_way(j: Job, s: Stops.Chain, dest: Place)
+    local cab, g, stop = j.cab, j.group :: Group.Group, Stops.now(s)
+    local outs = j.outs or Group.first_out(g, stop.out, dest.front)
+    local price, each, own = Pay.stop(cab, stop.m, stop.gone, #outs, s.made + 1, #s.stops, Stops.way(Stops.after(s) :: Stops.Stop))
+    goodbye(outs[math.random(#outs)], each, own)
+    local tips = each * #outs
+    Stats.earn(price + tips)
+    local _, in_cash = Pay.credit(price + tips)
+    hud(11, Text.income(price, tips, in_cash), 3)
+    Line.off("leg")
+    Marks.clear()
+    survey_doors("stop on the way", dest)
+    local few = Group.apart(g, outs)
+    Fare.release(outs[1], cab, dest.front, nil, own_house(dest), dest.no_way_in)
+    Group.part(few, outs[1], "release", { door = dest.front, home = own_house(dest), no_way_in = dest.no_way_in }, false)
+    j.leaves = table.move(outs, 1, #outs, #(j.leaves or {}) + 1, j.leaves or {})
+    for _, p in outs do
+        Fare.insist(p)
+    end
+    Stops.go_on(s)
+    if shift ~= nil then
+        (shift :: Shift).stop = dest
+    end
+    j.phase, j.timer = "stop", 0
+end
+
+-- Whether someone told to get out at a stop on the way still is in the cab.
+local function still_in(j: Job): boolean
+    local list = j.leaves
+    if list == nil then
+        return false
+    end
+    for i = #list, 1, -1 do
+        local ok, inside = call("PED::IS_PED_IN_VEHICLE", "h,h,b,b,b->b", list[i], j.cab, false, false, false)
+        if not (ok and inside == true) then
+            table.remove(list, i)
+        end
+    end
+    if #list == 0 then
+        j.leaves = nil
+    end
+    return #list > 0
 end
 
 local function step(j: Job, dt: number)
@@ -1320,18 +1522,32 @@ local function step(j: Job, dt: number)
             end_job(Text.get(Text.TRIP_CANCELED), true)
             return
         end
-        -- The bit holds while they are pulled; a dragged-out fare never gets in again.
+        -- Dragged out of the cab: no fare gets in again after that. The game's bit holds while they are pulled.
+        local hurt: string?, how = nil, ""
+        if j.group ~= nil then
+            hurt, how = Group.hurt(j.group, j.leaves)
+        end
+        if hurt ~= nil and how == "dead" then
+            log(string.format("one of them is %s (%s): the ride is over", if exists(hurt) then "dead, " .. death_of(hurt :: string)
+                else "gone from the world", j.phase))
+            Group.remove(j.group :: Group.Group, hurt :: string)
+            Fare.lost(hurt :: string)
+            end_job(Text.get(Text.TRIP_CANCELED), true)
+            return
+        end
         local okj, pulled = call("PED::IS_PED_BEING_JACKED", "h->b", fare)
-        if okj and pulled == true then
-            local okw, who = call("PED::GET_PEDS_JACKER", "h->h", fare)
+        local victim = if okj and pulled == true then fare else hurt
+        if victim ~= nil then
+            local okw, who = call("PED::GET_PEDS_JACKER", "h->h", victim)
             local by_driver = okw and ped ~= nil and who == ped
             log(string.format("the fare is dragged out of the cab by %s (%s): the ride is over", if by_driver then "the driver"
                 else "someone else", j.phase))
             if by_driver then
-                end_job(nil, true, true, true)
+                -- the fare may be gone with the cab in a moment, and it costs the driver the shift at least
+                end_job(nil, true, true, true, nil, nil, victim)
                 dismissed = "the fare was dragged out of the cab"
             else
-                end_job(Text.get(Text.TRIP_CANCELED), true, true)
+                end_job(Text.get(Text.TRIP_CANCELED), true, true, nil, nil, nil, victim)
             end
             return
         end
@@ -1341,6 +1557,10 @@ local function step(j: Job, dt: number)
                 j.danger_t = 0
                 local okv, riding = call("PED::IS_PED_IN_ANY_VEHICLE", "h,b,b,b->b", fare, false, false, false)
                 local fp = position(fare)
+                if okv and riding and j.group ~= nil then
+                    local other = Group.others(j.group, true)[1]
+                    fp, riding = if other ~= nil then position(other) else nil, false
+                end
                 local why = if fp ~= nil and not (okv and riding) then Fare.danger(fp :: Point, ped) else nil
                 if why ~= nil then
                     log(string.format("danger near the waiting fare (%s, %s): they flee, ride cancelled", why, j.phase))
@@ -1355,7 +1575,11 @@ local function step(j: Job, dt: number)
     -- the fare is to get in: from there the boarding has the seats.
     if in_cab and (j.phase == "pickup" or j.phase == "find" or j.phase == "wait") and U.clock >= (j.seats_at or 0) then
         j.seats_at = U.clock + SEATS_EVERY
-        if #Cabs.free_seats(cab, nil) == 0 then
+        local free = #Cabs.free_seats(cab, nil)
+        if j.group ~= nil then
+            Group.fits(j.group, free)
+        end
+        if free == 0 then
             log(string.format("no seat of a fare's is free on the way to them (%s): ride and shift end", j.phase))
             dismissed = "no seat of a fare's is free"
             dismissed_words = string.format("%s: %s", Text.get(Text.SIGNED_OUT), Text.get(Text.NO_SEATS))
@@ -1384,6 +1608,14 @@ local function step(j: Job, dt: number)
                 return
             end
         end
+        if j.group ~= nil then
+            if not Group.settle(j.group, j.spot :: Point, j.pickup, math.rad(j.pickup.heading or 0)) then
+                return
+            elseif j.variant == "porch" then
+                -- they come out one after another: a porch has room for one
+                j.variant = "door"
+            end
+        end
         if not make_fare(j) then
             j.timer = -RETRY_EVERY
             if not j.waiting_said then
@@ -1406,7 +1638,10 @@ local function step(j: Job, dt: number)
         end
         if ped_found ~= nil then
             log("spawn found: " .. Peds.describe(ped_found))
-            if dress(ped_found :: string, j.model, j.source, spot) then
+            if Person.dress(ped_found :: string, j.model, j.source, spot) then
+                if j.group ~= nil then
+                    Group.wears(j.group, j.source)
+                end
                 Donor.release(j.source)
                 take_fare(j, ped_found :: string, "spawned")
                 return
@@ -1440,7 +1675,15 @@ local function step(j: Job, dt: number)
         end
         local d = distance(at, fp)
         local v = speed(cab)
-        -- The stop stays the target until the fare is in sight: the route does not jump at the last corner.
+        if j.group ~= nil then
+            Group.wait_tick(j.group, fare, in_cab and d < PHONE_AWAY, dt)
+            if Group.gone_with(j.group, d) then
+                log("the cab is off with only some of them: the ride is off")
+                end_job(Text.get(Text.TRIP_CANCELED), true)
+                return
+            end
+        end
+        -- the stop stays the target until the fare can be made out: the route no longer jumps at the last corner
         if not j.shown and d < SHOW_FARE then
             j.shown = true
             Marks.target(Marks.STYLE_FARE, fp, fare, Marks.NAME_FARE)
@@ -1473,19 +1716,40 @@ local function step(j: Job, dt: number)
                 call("TASK::CLEAR_PED_TASKS", "h,b->", fare, false)
                 log(string.format("%s (%.1f m/s, %.0f m): fare waits again: %s",
                     if in_cab then "cab went on" else "driver off the cab", v, d, wait_on(j, fare)))
+                if j.group ~= nil then
+                    Group.stays(j.group)
+                end
                 Marks.target(Marks.STYLE_FARE, fp, fare, Marks.NAME_FARE)
             else
                 Walk.tick(fare, dt)
+                if j.group ~= nil then
+                    local aim = Group.sets_out(j.group, fare)
+                    if aim ~= nil then
+                        Walk.start(fare, aim.p, Group.AIM)
+                    end
+                end
                 j.meet_aim = (j.meet_aim or 0) + dt
                 if (j.meet_aim :: number) > MEET_AIM_EVERY and distance(j.meeting :: Point, at) > MEET_AIM_MOVED then
                     j.meet_aim = 0
                     j.meeting = at
-                    Walk.start(fare, at, 3, false, nil, pace_of(j))
+                    if j.group ~= nil then
+                        Group.meets(j.group, fare, at)
+                        local aim = Group.aim(j.group, fare)
+                        if aim ~= nil then
+                            Walk.start(fare, aim.p, Group.AIM)
+                        end
+                    else
+                        Walk.start(fare, at, 3, false, nil, pace_of(j))
+                    end
                 end
             end
         elseif in_cab and not j.walking and d < MEET_RANGE and v >= STOPPED and v < MEET_SPEED
             and unwait(j, fare) then
-            if Walk.start(fare, at, 3, false, nil, pace_of(j)) then
+            -- the cab slows down beside them: they walk toward it while it rolls to a stop
+            if j.group ~= nil then
+                Group.meets(j.group, fare, at)
+            end
+            if j.group ~= nil or Walk.start(fare, at, 3, false, nil, pace_of(j)) then
                 j.porch = false
                 j.meeting = at
                 j.meet_aim = 0
@@ -1528,7 +1792,17 @@ local function step(j: Job, dt: number)
                 call("TASK::CLEAR_PED_TASKS", "h,b->", fare, false)
             end
             j.stood_at = at
-            enter(j, fare, cab)
+            j.hold_until = nil
+            if j.group ~= nil then
+                local seat, rest, after = Group.board(j.group, fare)
+                if seat ~= nil then
+                    table.insert(rest, 1, seat :: number)
+                end
+                j.seats, j.seat, j.on_seat = rest, nil, 0
+                j.hold_until = U.clock + after
+            else
+                enter(j, fare, cab)
+            end
             hail(j, fare, cab, d)
             Marks.end_route()
             j.phase = "board"
@@ -1545,7 +1819,7 @@ local function step(j: Job, dt: number)
         seated = oks and seated == true
         local held = seated or Board.on_seat(fare, cab)
         j.held_at = if held then j.held_at or j.timer else nil
-        Board.stop_line(in_cab and not held, speed(cab))
+        Board.stop_line(in_cab and (not held or (j.group ~= nil and #Group.others(j.group, true) > 0)), speed(cab))
         if not seated then
             local okv, inside = call("PED::IS_PED_IN_VEHICLE", "h,h,b,b,b->b", fare, cab, false, false, false)
             local holds = false
@@ -1558,6 +1832,18 @@ local function step(j: Job, dt: number)
                 log(string.format("fare in a seat for %.0f s, never reported sitting: seated", j.on_seat :: number))
                 seated = true
             end
+        end
+        if j.group ~= nil then
+            local all_in, off = Group.boards(j.group, held, dt)
+            if off ~= nil then
+                log(string.format("%s: the ride is off", off :: string))
+                end_job(Text.get(Text.TRIP_CANCELED), true)
+                return
+            elseif seated and not all_in then
+                others_awaited(j, fare)
+                return
+            end
+            j.awaited = nil
         end
         if seated then
             local seats = {}
@@ -1573,21 +1859,22 @@ local function step(j: Job, dt: number)
             Spot.release()
             if j.dest == nil then
                 local driver = H.player_ped()
+                local says = Group.someone(j.group, fare)
                 local greeting = Voice.DRIVER_GREETS[math.random(1, #Voice.DRIVER_GREETS)]
                 local driver_first = math.random() < 0.5
                 if driver == nil or math.random() >= HELLO_TALK then
                     local gap = talk_gap()
-                    Voice.say(driver, greeting, if driver_first then 0 else gap, fare)
-                    Voice.say(fare, Voice.FARE_GREET, if driver_first then gap else 0, driver)
+                    Voice.say(driver, greeting, if driver_first then 0 else gap, says)
+                    Voice.say(says, Voice.FARE_GREET, if driver_first then gap else 0, driver)
                 else
-                    local hello: Turn = { who = "driver", ped = driver, context = greeting, to = fare, gap = talk_gap() }
-                    local old: Turn = { who = "fare", ped = fare, context = Voice.FARE_GREET, to = driver }
+                    local hello: Turn = { who = "driver", ped = driver, context = greeting, to = says, gap = talk_gap() }
+                    local old: Turn = { who = "fare", ped = says, context = Voice.FARE_GREET, to = driver }
                     local turns: { Turn } = {
-                        { who = "fare", ped = fare, context = Voice.FARE_ASKS, to = driver, gap = talk_gap(),
+                        { who = "fare", ped = says, context = Voice.FARE_ASKS, to = driver, gap = talk_gap(),
                             or_else = if driver_first then { old } else { old, hello } },
-                        { who = "driver", ped = driver, context = Voice.DRIVER_ANSWERS, to = fare,
+                        { who = "driver", ped = driver, context = Voice.DRIVER_ANSWERS, to = says,
                             after = if j.hailed_at ~= nil then j.hailed_at + HAIL_MEMORY else nil },
-                        { who = "fare", ped = fare, context = Voice.FARE_AGREES, to = driver },
+                        { who = "fare", ped = says, context = Voice.FARE_AGREES, to = driver },
                     }
                     if driver_first then
                         table.insert(turns, 1, hello)
@@ -1605,6 +1892,12 @@ local function step(j: Job, dt: number)
             j.seated_at = U.clock
             j.doors_at = U.clock + 1.5
             if j.dest ~= nil then
+                -- back in after getting out on the way: same destination
+                if j.stops ~= nil then
+                    Stops.fit(j.stops, people_of(j))
+                    j.dest = Stops.now(j.stops).place
+                    j.walk_planned, j.outs = nil, nil
+                end
                 local back = j.dest :: Place
                 j.phase = "ride"
                 j.timer = 0
@@ -1638,6 +1931,16 @@ local function step(j: Job, dt: number)
         local fp = position(fare)
         if fp ~= nil and not held and distance(at, j.stood_at :: Point) > MOVED_ON then
             waits_again(j, fare, fp, "the cab moved on")
+            if j.group ~= nil then
+                Group.stays(j.group)
+            end
+            return
+        end
+        if j.hold_until ~= nil then
+            if U.clock >= (j.hold_until :: number) then
+                j.hold_until = nil
+                enter(j, fare, cab)
+            end
             return
         end
         -- The game locks the cab while the driver refuels. Meanwhile nothing is counted against the fare; once it is
@@ -1724,7 +2027,7 @@ local function step(j: Job, dt: number)
                 -- The same seat after the walk: a switched seat sends the fare to the other side and back.
                 j.approached = true
                 local at_side = if Cabs.is_bike(cab) then j.side else Cabs.side_of_seat(cab, j.seat :: number) or j.side
-                local side = if at_side ~= nil then Board.beside(cab, at_side :: string) else nil
+                local side = if at_side ~= nil then Board.beside(cab, at_side :: string, Cabs.door_of_seat(cab, j.seat :: number)) else nil
                 if side ~= nil and Walk.start(fare, side :: Point, 1.0, false, nil, pace_of(j)) then
                     j.approach = true
                     j.stuck = 0
@@ -1762,7 +2065,10 @@ local function step(j: Job, dt: number)
 
     if j.phase == "choose_dest" then
         if j.fare ~= nil then
-            keep_seated(j.fare :: string)
+            Person.keep_seated(j.fare :: string)
+        end
+        if j.group ~= nil then
+            Group.ride_tick(j.group, math.huge, dt)
         end
         if j.choice == nil then
             if U.clock < (j.dest_retry_at or 0) then
@@ -1787,9 +2093,16 @@ local function step(j: Job, dt: number)
             return
         end
         local dest = c.result :: Place
+        local route = c.length
+        local s = j.stops
+        if s ~= nil then
+            Stops.fit(s, people_of(j))
+            dest, route = Stops.now(s).place, Stops.way(Stops.now(s))
+            log(string.format("%d stops: %s", #s.stops, Stops.words(s)))
+        end
         j.dest = dest
         j.route_m = c.length or distance(at, dest)
-        Pay.start(cab, j.route_m :: number)
+        Pay.start(cab, route or j.route_m :: number)
         ride_begins(j)
         if not j.dest_marked then
             Pick.mark(dest)
@@ -1800,14 +2113,14 @@ local function step(j: Job, dt: number)
         Marks.second(nil)
         Marks.target(Marks.STYLE_PLACE, dest, nil, Marks.NAME_DEST)
         log(string.format("destination %s at %.1f %.1f, %.1f km straight, route %s", dest.name, dest.x, dest.y,
-            distance(at, dest) / 1000, if c.length then string.format("%.1f km", (c.length :: number) / 1000) else "?"))
+            distance(at, dest) / 1000, if route then string.format("%.1f km", (route :: number) / 1000) else "?"))
         leg_line(j)
         local sh = shift
-        if sh ~= nil then
+        if sh ~= nil and s == nil then
             sh.stop = dest
         end
         if sh ~= nil and sh.choosing == nil then
-            plan_ahead(sh, dest)
+            plan_ahead(sh, if s ~= nil then Stops.last(s).place else dest)
         end
         return
     end
@@ -1815,12 +2128,10 @@ local function step(j: Job, dt: number)
     if j.phase == "ride" then
         local fare = j.fare :: string
         local dest = j.dest :: Place
-        keep_seated(fare)
-        if Seat.inside == (j.loose == true) then
-            j.loose, j.loose_at = not Seat.inside, U.clock
-            call("PED::SET_BLOCKING_OF_NON_TEMPORARY_EVENTS", "h,b->", fare, not j.loose)
-            log(if j.loose then "the driver is out of the cab: the fare's events are free" else "the driver is back in the cab: the fare's events are blocked again")
-        end
+        local s = j.stops
+        local more = s ~= nil and Stops.after(s) ~= nil
+        Person.keep_seated(fare)
+        loosen(j, fare)
         local v = speed(cab)
         j.driven, j.aboard = (j.driven or 0) + v * dt, (j.aboard or 0) + dt
         if v >= STOPPED then
@@ -1828,8 +2139,11 @@ local function step(j: Job, dt: number)
         else
             j.stood = (j.stood or 0) + dt
         end
-        phone_tick(j, fare, dt, distance(at, dest))
+        phone_tick(j, fare, dt, distance(at, if s ~= nil then Stops.last(s).place else dest))
         Pay.tick(dt)
+        if j.leaves ~= nil then
+            Board.stop_line(still_in(j) and in_cab, v)
+        end
         local stood = j.stood or 0
         if stood >= STAND_LIMIT and distance(at, dest) >= ARRIVE_RANGE then
             log(string.format("the cab stood %.0f s with the fare aboard: the fare leaves", stood))
@@ -1856,46 +2170,44 @@ local function step(j: Job, dt: number)
             end
             j.unseated += dt
             if j.unseated > UNSEATED_LIMIT then
-                log("fare out on the way: " .. fare_state(fare, cab))
-                local _, fleeing = call("PED::IS_PED_FLEEING", "h->b", fare)
-                local _, fighting = call("PED::IS_PED_IN_COMBAT", "h,h->b", fare, H.player_ped() or fare)
-                local fp = position(fare)
-                local freed = j.loose == true or (j.loose_at ~= nil and U.clock - (j.loose_at :: number) < LOOSE_MEMORY)
-                if fleeing or fighting or freed then
-                    local me = H.player_ped()
-                    local mp = if me ~= nil then position(me) else nil
-                    log(string.format("the fare left the cab by themselves (fleeing %s, fighting %s, their events free %s, the driver %s m from the cab): the game's from here",
-                        tostring(fleeing), tostring(fighting), tostring(freed), if mp ~= nil then string.format("%.0f", distance(at, mp)) else "?"))
-                    end_job(Text.get(Text.TRIP_CANCELED), true, true, nil, nil, true)
-                    return
-                end
-                if fp == nil or distance(at, fp) > REBOARD_RANGE then
-                    log(string.format("no boarding again: fleeing %s, fighting %s, %s m away", tostring(fleeing),
-                        tostring(fighting), if fp ~= nil then string.format("%.0f", distance(at, fp)) else "?"))
-                    end_job(Text.get(Text.TRIP_CANCELED), true)
-                    return
-                end
-                j.phase = "wait"
-                j.unseated = 0
-                j.stood = 0
-                Marks.target(Marks.STYLE_FARE, fp :: Point, fare, Marks.NAME_FARE)
+                out_on_the_way(j, fare, at)
                 return
             end
         elseif j.unseated > 0 then
             log(string.format("fare seated again after %.2f s", j.unseated))
             j.unseated = 0
         end
+        local gone = if j.group ~= nil then Group.ride_tick(j.group, UNSEATED_LIMIT, dt) else nil
+        if gone ~= nil then
+            out_on_the_way(j, gone :: string, at)
+            return
+        end
         if not j.walk_planned and distance(at, dest) < PLAN_AHEAD then
             j.walk_planned = true
-            if dest.home and dest.door == nil then
+            if more and j.group ~= nil then
+                j.outs = Group.first_out(j.group, Stops.now(s :: Stops.Chain).out, dest.front)
+                Fare.plan_ahead((j.outs :: { string })[1], dest, dest.front, nil, own_house(dest))
+            elseif dest.home and dest.door == nil then
                 Fare.plan_ahead(fare, dest, nil, dest.yard, own_house(dest))
             else
                 Fare.plan_ahead(fare, dest, dest.front, nil, own_house(dest))
             end
         end
         if distance(at, dest) < ARRIVE_RANGE and speed(cab) < STOPPED then
+            if more then
+                stop_on_the_way(j, s :: Stops.Chain, dest)
+                return
+            end
             local route_m = j.route_m or distance(j.pickup, dest)
-            local fare_price, tip = Pay.finish(cab, route_m)
+            local fare_price, tip, each, own
+            if s ~= nil then
+                local stop, n = Stops.now(s), people_of(j)
+                fare_price, each, own = Pay.stop(cab, stop.m, stop.gone, n, s.made + 1, #s.stops, nil)
+                tip = each * n
+            else
+                fare_price, tip = Pay.finish(cab, route_m)
+                each, own = tip, fare_price
+            end
             Rush.stop()
             local rolled = j.rolled or 0
             if rolled >= 10 then
@@ -1904,13 +2216,7 @@ local function step(j: Job, dt: number)
                 log(string.format("pace: %.1f km in %.0f s of driving, %.1f m/s; the session's %.1f m/s", route_m / 1000, rolled,
                     route_m / rolled, pace()))
             end
-            local driver = H.player_ped()
-            local turns: { Turn } = { { who = "fare", ped = fare, context = Voice.FARE_BYE, to = driver, hand = true, out = fare } }
-            if driver ~= nil then
-                table.insert(turns, { who = "driver", ped = driver, context = stop_answer(driver, fare, tip, fare_price), to = fare,
-                    gap = BYE_GAP })
-            end
-            Voice.talk("goodbye", turns)
+            goodbye(Group.someone(j.group, fare), each, own)
             local driven, aboard = j.driven or 0, j.aboard or 0
             Stats.add(route_m, fare_price + tip, Text.area_label(dest), driven, aboard)
             log(string.format("with the fare aboard: %.2f km driven in %.0f s, %.1f m/s; the save's %.1f m/s", driven / 1000, aboard,
@@ -1919,6 +2225,9 @@ local function step(j: Job, dt: number)
             local yard = dest.yard
             Exit.start(fare, cab, if dest.home and dest.door == nil then (if yard ~= nil then yard.back else nil)
                 else dest.front, dest.traffic)
+            if j.group ~= nil then
+                Group.gets_out(j.group)
+            end
             Line.off("leg")
             Line.note(Text.get(Text.TRIP_COMPLETE))
             survey_doors("drop-off", dest)
@@ -1940,8 +2249,38 @@ local function step(j: Job, dt: number)
         return
     end
 
+    if j.phase == "stop" then
+        local fare = j.fare :: string
+        local s = j.stops :: Stops.Chain
+        Person.keep_seated(fare)
+        Group.ride_tick(j.group :: Group.Group, math.huge, dt)
+        loosen(j, fare)
+        Pay.tick(dt)
+        local inside = still_in(j)
+        Board.stop_line(inside and in_cab, speed(cab))
+        if inside then
+            if j.timer > LEAVE_LIMIT then
+                log(string.format("still in the cab %.0f s after the stop: the ride goes on", j.timer))
+                to_next_stop(j, s)
+            end
+            return
+        end
+        j.out_since = j.out_since or U.clock
+        if not Fare.door_open(cab) or U.clock - (j.out_since :: number) > DOOR_LIMIT then
+            log(string.format("out %.1f s after the stop: the ride goes on", j.timer))
+            to_next_stop(j, s)
+        end
+        return
+    end
+
     if j.phase == "leave" then
         local fare = j.fare :: string
+        local out = true
+        if j.group ~= nil then
+            local yard = j.yard_after
+            out = Group.all_out(j.group, j.door_after or (if yard ~= nil then yard.back else nil), (j.dest :: Place).traffic,
+                speed(cab) < STOPPED, dt)
+        end
         local sliding = Exit.sliding(fare, dt, speed(cab) < STOPPED)
         Board.stop_line(sliding and in_cab, speed(cab))
         if sliding then
@@ -1949,6 +2288,9 @@ local function step(j: Job, dt: number)
             return
         end
         local oks, seated = call("PED::IS_PED_SITTING_IN_VEHICLE", "h,h->b", fare, cab)
+        if not out and j.timer <= LEAVE_LIMIT then
+            return
+        end
         if (oks and not seated) or j.timer > LEAVE_LIMIT then
             end_job(nil)
         end
@@ -1969,7 +2311,7 @@ end
 
 function M.fare_aboard(): boolean
     local j = job
-    return j ~= nil and j.fare ~= nil and (j.phase == "ride" or j.phase == "choose_dest")
+    return j ~= nil and j.fare ~= nil and (j.phase == "ride" or j.phase == "stop" or j.phase == "choose_dest")
 end
 
 function M.on_ride(): boolean
@@ -2023,12 +2365,13 @@ function M.shift_tick(dt: number)
     if sh ~= nil then
         local p = position(sh.cab)
         if p ~= nil then
-            Donor.tick(p, dt)
+            Donor.tick(p, dt, sh.donors)
         end
     end
 end
 
 function M.ride_tick(dt: number)
+    Group.tick(dt)
     local j = job
     if j ~= nil then
         step(j, dt)

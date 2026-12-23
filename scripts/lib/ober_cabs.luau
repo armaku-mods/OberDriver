@@ -9,7 +9,7 @@ local call, position = U.call, U.position
 local M = {}
 
 -- A seat a fare walks into, and the side of the cab its door is on (nil on a bike: mounted from either side).
-export type FareSeat = { seat: number, side: string? }
+export type FareSeat = { seat: number, side: string?, ahead: number? }
 
 function M.is_bike(veh: string): boolean
     local okm, model = call("ENTITY::GET_ENTITY_MODEL", "h->u64", veh)
@@ -88,7 +88,7 @@ local function look(veh: string): Read
     local seat_f, door_f = has_bone(veh, SEAT_FRONT), has_bone(veh, DOOR_FRONT)
     local side, ahead, right = way_in(veh, 0)
     if seat_f and door_f and side ~= nil then
-        table.insert(seats, { seat = 0, side = side })
+        table.insert(seats, { seat = 0, side = side, ahead = ahead })
     end
     words ..= string.format("; front: seat bone %s, door bone %s, %s", tostring(seat_f), tostring(door_f), told(side, ahead, right))
     local okl, layout = call("VEHICLE::GET_VEHICLE_LAYOUT_HASH", "h->u32", veh)
@@ -101,7 +101,7 @@ local function look(veh: string): Read
             local at, a, r = way_in(veh, rear[i])
             local door = at ~= nil and has_bone(veh, DOOR_REAR[at :: string])
             if door then
-                table.insert(seats, { seat = rear[i], side = at })
+                table.insert(seats, { seat = rear[i], side = at, ahead = a })
             end
             words ..= string.format("; seat %d: %s%s", rear[i], told(at, a, r), if at ~= nil and not door then ", no door bone there" else "")
         end
@@ -132,6 +132,17 @@ function M.side_of_seat(veh: string, seat: number): string?
     return nil
 end
 
+-- Where one stands to get into that seat, metres ahead of the cab's middle; nil as above.
+function M.door_of_seat(veh: string, seat: number): number?
+    for _, s in known(veh).seats do
+        if s.seat == seat then
+            return s.ahead
+        end
+    end
+    return nil
+end
+
+-- A rear seat of a fare's on that side of the cab.
 function M.rear_seat(veh: string, side: string): number?
     for _, s in known(veh).seats do
         if s.seat ~= 0 and s.side == side then

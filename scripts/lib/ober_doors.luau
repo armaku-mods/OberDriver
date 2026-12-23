@@ -151,6 +151,10 @@ function M.survey(what: string, at: Point)
     end
 end
 
+-- The door objects within r of `at`, nearest first, asked at once (a few objects that near), and how many objects were
+-- there. Not the door of the storey above or below: the right one is at most 1.2 m off in height, a storey is 2.8 m and
+-- more.
+local STOREY = 2
 function M.near(at: Point, r: number): ({ Door }, number)
     local set = itemset("near")
     if set == nil then
@@ -162,7 +166,7 @@ function M.near(at: Point, r: number): ({ Door }, number)
         local ent = entity_at(set, i)
         if ent ~= nil then
             local d = door_of(ent, at)
-            if d ~= nil and d.d <= r then
+            if d ~= nil and d.d <= r and math.abs(d.p.z - at.z) <= STOREY then
                 table.insert(doors, d)
             end
         end
@@ -253,8 +257,26 @@ function M.open(id: string, ratio: number)
     call("OBJECT::_SET_DOOR_OPEN_RATIO", "u64,f32,b,i32->", id, ratio, false, 2)
 end
 
+-- After a fare went in by the door at `at`: a few seconds on, the door's state in the log, shut if still open; locked
+-- again if we unlocked it, once the player is LOCK_AWAY from it. Someone else through the same door: counted anew.
 function M.after(id: string, unlocked: boolean, at: Point)
+    for _, w in watched do
+        if w.id == id then
+            w.t, w.seen, w.unlocked = 0, false, w.unlocked or unlocked
+            return
+        end
+    end
     table.insert(watched, { id = id, t = 0, unlocked = unlocked, at = at, seen = false })
+end
+
+-- Unlocked by us and not locked again yet: shut, it does not give way to someone who walks against it.
+function M.ours(id: string): boolean
+    for _, w in watched do
+        if w.id == id and w.unlocked then
+            return true
+        end
+    end
+    return false
 end
 
 local function shut(id: string): boolean

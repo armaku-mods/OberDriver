@@ -119,11 +119,11 @@ local function splash(a: number)
     Phone.line(mid, cy + 290, SLOGAN, "semibold", 34, GREY, a, "center")
 end
 
-local CAR_X, CAR_Y = 510, 288
+local CAR_X, CAR_Y, HALO = 510, 288, 46
 local function app(a: number)
     Phone.drawing("streets", 0, -48, 690, 450, STREETS, a)
     if view.online then
-        Phone.drawing("halo", CAR_X - 46, CAR_Y - 46, 92, 92, { 2, 2, 2 }, a)
+        Phone.drawing("halo", CAR_X - HALO, CAR_Y - HALO, 2 * HALO, 2 * HALO, { 2, 2, 2 }, a)
         Phone.drawing("route", 0, -48, 690, 450, { 170, 170, 170 }, a)
         Phone.drawing("car", CAR_X - 28, CAR_Y - 30, 56, 56, { 190, 190, 190 }, a)
     end
@@ -143,7 +143,8 @@ local function app(a: number)
     local rides, money = Stats.today()
     Phone.line(LEFT, 176, Text.get(Text.TODAY), "semibold", 36, WHITE, a)
     local sum = Text.money(money)
-    Phone.line(LEFT - 3, 267, sum, "huge", Phone.fit(sum, "huge", 134, RIGHT - LEFT), WHITE, a)
+    -- It ends before the car on the map, also while there is none: else its size would jump as a shift starts.
+    Phone.line(LEFT - 3, 267, sum, "huge", Phone.fit(sum, "huge", 134, CAR_X - HALO - GAP - LEFT), WHITE, a)
     local jobs = Text.get(Text.JOBS_DONE)
     icon("jobs", LEFT + 16, 360, 32, a)
     local tx = LEFT + 32 + GAP

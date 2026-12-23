@@ -98,6 +98,15 @@ function M.state(ped: string, scenario: number): string
     return "not loaded ahead"
 end
 
+function M.loaded(ped: string, scenario: number): boolean
+    for _, r in requests do
+        if r.ped == ped and r.scenario == scenario then
+            return r.loaded ~= nil
+        end
+    end
+    return false
+end
+
 local function remove(r: Request)
     call("STREAMING::_REMOVE_SCENARIO_ASSET", "u32->b", r.id)
 end
@@ -149,9 +158,9 @@ end
 
 -- The game's own people use the same points; anyone on their feet counts. A spot's point lies on the ground.
 local ROOM, LOOK, LEVEL = 1.0, 3, 2
-function M.taken(ped: string, s: Point): boolean
+function M.taken(ped: string, s: Point, theirs: { string }?): boolean
     for _, o in Peds.scan(s.x, s.y, s.z + 1, LOOK, Peds.PED_TYPE).handles do
-        local p = if o ~= ped then position(o) else nil
+        local p = if o ~= ped and (theirs == nil or table.find(theirs, o) == nil) then position(o) else nil
         if p ~= nil and distance(p :: Point, s) <= ROOM and math.abs((p :: Point).z - s.z - 1) <= LEVEL then
             local okv, visible = call("ENTITY::IS_ENTITY_VISIBLE", "h->b", o)
             local okc, seated = call("PED::IS_PED_IN_ANY_VEHICLE", "h,b,b,b->b", o, false, false, false)

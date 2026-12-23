@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.7.0
+
+New
+- Normal rides now bring up to three fares to the same destination, depending on your vehicle.
+- New ride type: group rides with several stops. Your fares get out at different places, and you get paid at each one.
+- Fares pay more in an expensive car, your own or a stolen one.
+
+Changes
+- Rush rides give you less time.
+
+Fixes
+- Larger daily earnings no longer overlap the decorative route in the app.
+- Fares walk straight to the door of their seat.
+- New fares no longer look like the one you just dropped off.
+- Fares find their way into buildings more often.
+
 ## 0.6.0
 
 New

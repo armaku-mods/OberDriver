@@ -14,14 +14,18 @@ local M = {}
 type Point = { x: number, y: number, z: number }
 type Leg = { f: number, r: number }
 type Way = { name: string, legs: { Leg }, length: number, shut: boolean }
-type Around = { cab: string, to: number, legs: { Leg }, at: number, t: number, limit: number, goal: Point, name: string,
+type Around = { cab: string, to: number, door: number, legs: { Leg }, at: number, t: number, limit: number, goal: Point, name: string,
     tried: { [string]: boolean }, pace: number? }
 
 local walks: { [string]: Around } = {}
 local LEG_DONE, LEG_SECONDS = 1.2, 4
 -- A runner gets the next leg before the corner: at LEG_DONE they brake for it.
 local LEG_DONE_RUN = 2.0
-local GAP, OUT, DOOR = 0.8, 0.95, 0.6
+-- Off the cab's ends and sides, and where one stands for a door when the game does not say.
+local GAP, OUT, DOOR = 0.8, 0.95, -0.3
+-- The walk round ends this far past the door of the seat: LEG_DONE before that they are just short of it, from either
+-- end of the cab.
+local PAST_DOOR = 0.6
 -- Without the model's box: a saloon.
 local LENGTH, WIDTH = 2.4, 0.95
 local SHIFTED = 0.7
@@ -79,9 +83,10 @@ end
 
 M.seen_from = seen_from
 
-function M.beside(cab: string, side: string): Point?
+-- A point beside the cab on that side, at the door `door` metres ahead of its middle.
+function M.beside(cab: string, side: string, door: number?): Point?
     local _, _, half = size(cab)
-    return in_world(cab, { f = 0, r = (if side == "right" then 1 else -1) * (half + 0.85) })
+    return in_world(cab, { f = door or 0, r = (if side == "right" then 1 else -1) * (half + 0.85) })
 end
 
 function M.near(cab: string, fare: string): Point?
@@ -116,7 +121,9 @@ local function shut(cab: string, a: Leg, b: Leg, floor: number): boolean
     return false
 end
 
-local function ways(cab: string, from: Leg, to: number, tried: { [string]: boolean }): { Way }
+-- The ways from where the fare is to the door on side `to` (1 right, -1 left), `door` metres ahead of the cab's middle, the free ones
+-- first, the short one first.
+local function ways(cab: string, from: Leg, to: number, door: number, tried: { [string]: boolean }): { Way }
     local front, back, half, floor = size(cab)
     local out = half + OUT
     local list: { Way } = {}
@@ -132,7 +139,7 @@ local function ways(cab: string, from: Leg, to: number, tried: { [string]: boole
             table.insert(legs, { f = f, r = -to * out })
         end
         table.insert(legs, { f = f, r = to * out })
-        table.insert(legs, { f = DOOR, r = to * out })
+        table.insert(legs, { f = door - sign * PAST_DOOR, r = to * out })
         local w: Way = { name = name, legs = legs, length = 0, shut = false }
         local a = from
         for _, b in legs do
@@ -163,13 +170,14 @@ local function give_leg(fare: string, w: Around): boolean
     return Walk.straight(fare, goal :: Point, math.floor((w.limit + 2) * 1000), w.pace)
 end
 
-local function set_out(fare: string, cab: string, to: number, tried: { [string]: boolean }, pace: number?): boolean
+-- The next way round that is free; false when none is left.
+local function set_out(fare: string, cab: string, to: number, door: number, tried: { [string]: boolean }, pace: number?): boolean
     local p = position(fare)
     local from = if p ~= nil then seen_from(cab, p :: Point) else nil
     if from == nil then
         return false
     end
-    local list = ways(cab, from :: Leg, to, tried)
+    local list = ways(cab, from :: Leg, to, door, tried)
     local w = list[1]
     local said = {}
     for _, o in list do
@@ -180,15 +188,17 @@ local function set_out(fare: string, cab: string, to: number, tried: { [string]:
         return false
     end
     tried[w.name] = true
-    local a: Around = { cab = cab, to = to, legs = w.legs, at = 1, t = 0, limit = 0, goal = p :: Point, name = w.name, tried = tried,
+    local a: Around = { cab = cab, to = to, door = door, legs = w.legs, at = 1, t = 0, limit = 0, goal = p :: Point, name = w.name, tried = tried,
         pace = pace }
     walks[fare] = a
     return give_leg(fare, a)
 end
 
-function M.around(fare: string, cab: string, side: string, pace: number?): boolean
+-- Starts the walk round the cab to its side `side`, to the door `door` metres ahead of its middle; false when no way round is free.
+-- `pace`: 1 a walk (default), 2 a run.
+function M.around(fare: string, cab: string, side: string, door: number?, pace: number?): boolean
     walks[fare] = nil
-    return set_out(fare, cab, if side == "right" then 1 else -1, {}, pace)
+    return set_out(fare, cab, if side == "right" then 1 else -1, door or DOOR, {}, pace)
 end
 
 -- The go-straight task outlives a later enter task: cleared before they get in.
@@ -218,7 +228,7 @@ function M.tick(fare: string, dt: number): string
     elseif w.t > w.limit then
         log(string.format("caught at the cab's %s, %.1f m short", w.name, distance(p :: Point, goal :: Point)))
         walks[fare] = nil
-        if not set_out(fare, w.cab, w.to, w.tried, w.pace) then
+        if not set_out(fare, w.cab, w.to, w.door, w.tried, w.pace) then
             clear(fare)
             return "stuck"
         end
