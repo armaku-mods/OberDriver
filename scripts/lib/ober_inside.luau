@@ -109,6 +109,15 @@ local function deeper(n: Inside)
     end
 end
 
+local function leads_out(n: Inside, points: { Point }): boolean
+    for i = 2, #points do
+        if depth(n, points[i]) < 0 then
+            return true
+        end
+    end
+    return false
+end
+
 local function asks_tick(ped: string, n: Inside, fp: Point, dt: number)
     local q = n.cands[1]
     if q == nil then
@@ -138,6 +147,7 @@ local function asks_tick(ped: string, n: Inside, fp: Point, dt: number)
         why = if depth(n, p) <= PAST then string.format("its path ends %.1f m in", depth(n, p))
             elseif math.abs(p.z - n.mid.z) >= LEVEL then string.format("its path ends %+.1f m higher", p.z - n.mid.z)
             elseif room_at(p) ~= n.room then string.format("its path ends in room %d", room_at(p))
+            elseif leads_out(n, walk.points) then string.format("its path of %.0f m leads out again", walk.length)
             elseif not Walk.start(ped, p, 0.5) then "no walk could be given"
             else ""
         if why == "" then

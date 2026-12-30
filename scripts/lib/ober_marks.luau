@@ -10,7 +10,7 @@ local M = {}
 
 type Point = { x: number, y: number, z: number }
 
-M.STYLE_FARE = 0x1857A152 -- BLIP_STYLE_OBJECTIVE
+M.STYLE_FARE = 0x1857A152
 M.STYLE_PLACE = 0x1857A152
 M.STYLE_CAB = 0x1857A152
 M.NAME_PICKUP = 0x681A418A
@@ -421,6 +421,14 @@ function M.away(the_cab: string?)
         remove_blip()
         stop_route()
     end
+end
+
+function M.way_left(): number?
+    if routed == nil then
+        return nil
+    end
+    local ok, left = call("PATH::_GET_ROUTE_LENGTH_IN_GPS_SLOT", "i32->f32", routed_slot)
+    return if ok and type(left) == "number" and left > 0 then left else nil
 end
 
 function M.end_route()

@@ -13,6 +13,7 @@ local Scen = require("ober_scen")
 local Mind = require("ober_mind")
 local Net = require("ober_net")
 local Inside = require("ober_inside")
+local Voice = require("ober_voice")
 local call, log, distance, position, exists, handle_buffer = U.call, U.log, U.distance, U.position, U.exists,
     U.handle_buffer
 
@@ -23,13 +24,12 @@ type Point = { x: number, y: number, z: number }
 M.PASSENGER_DOORS = { 1, 2, 3 }
 
 -- A task given into the scenario's exit cuts it; "using" ends before the exit does.
-type Unwait = { since: number, used: number?, given_up: boolean? }
+type Unwait = { since: number, used: number?, given_up: boolean?, fright: boolean? }
 local unwaiting: { [string]: Unwait } = {}
 local UNWAIT_LIMIT = 6
-local function yes(name: string, sig: string, ...: any): boolean
-    local ok, v = call(name, sig, ...)
-    return ok and v == true
-end
+local yes = U.yes
+
+local frights: { [string]: Point } = {}
 function M.unwait(ped: string): boolean
     local using = yes("PED::IS_PED_USING_ANY_SCENARIO", "h,b->b", ped, false)
     local busy = using or yes("TASK::PED_HAS_USE_SCENARIO_TASK", "h->b", ped)
@@ -43,9 +43,14 @@ function M.unwait(ped: string): boolean
         unwaiting[ped] = nil
         return true
     end
-    if w == nil then
-        unwaiting[ped] = { since = U.clock }
-        call("PED::SET_PED_SHOULD_PLAY_NORMAL_SCENARIO_EXIT", "h->", ped)
+    local from = frights[ped]
+    if w == nil or (from ~= nil and not w.fright) then
+        unwaiting[ped] = { since = if w ~= nil then w.since else U.clock, fright = from ~= nil }
+        if from ~= nil then
+            call("PED::SET_PED_SHOULD_PLAY_FLEE_SCENARIO_EXIT", "h,v3,i32->b", ped, from.x, from.y, from.z, 1)
+        else
+            call("PED::SET_PED_SHOULD_PLAY_NORMAL_SCENARIO_EXIT", "h->", ped)
+        end
         call("TASK::CLEAR_PED_TASKS", "h,b->", ped, false)
         return false
     end
@@ -59,14 +64,8 @@ function M.unwait(ped: string): boolean
     return w.given_up == true
 end
 
-function M.shut_doors(cab: string)
-    for _, d in M.PASSENGER_DOORS do
-        local ok, ratio = call("VEHICLE::GET_VEHICLE_DOOR_ANGLE_RATIO", "h,i32->f32", cab, d)
-        if ok and type(ratio) == "number" and ratio > 0.05 then
-            call("VEHICLE::SET_VEHICLE_DOOR_SHUT", "h,i32,b->", cab, d, false)
-            log(string.format("door %d was open (%.2f), shut", d, ratio))
-        end
-    end
+function M.frighten(ped: string, from: Point?)
+    frights[ped] = from
 end
 
 function M.door_open(cab: string): boolean
@@ -126,28 +125,27 @@ local SIGHT = 150
 -- `goals` in turn: the lot's spots in random order, then the back.
 -- Several who rode together (ober_group): `lead`: the one the others go with (for that one themselves), `order`: 0 for the
 -- lead, then up; `hold`: asked every tick once they are out of the cab, "stay" until they may go on, then "go" (their own way) or
--- "with" (where the lead goes); phases "held" (nothing planned yet), "queue" (someone of theirs is in the doorway) and
--- "with" (off with the lead in a moment).
+-- "with" (where the lead goes).
 export type Hold = (number) -> string
+export type Way = { to: Point, length: number }
 -- `beside`: something stands on the spot (or its action did not start): a standing one where the fare is.
-type Goal = { p: Point, spot: Drops.Spot?, hand: boolean?, looked: boolean?, beside: boolean? }
-type Leaving = { ped: string, cab: string?, t: number, out_at: number?, door: Point?, phase: string,
+type Goal = { p: Point, spot: Drops.Spot?, hand: boolean?, looked: boolean?, beside: boolean?, lot: Drops.Lot?, ways: { Way }? }
+type Leaving = { ped: string, cab: string?, t: number, out_at: number?, door: Drops.Door?, phase: string,
     cands: { Point }, ci: number, ask: number?, ask_t: number, target: Point?, entering: Enter?, hidden: number,
     why: string?, base: Point?, nx: number, ny: number, near_end: Point?, goals: { Goal }?, goal: Goal?,
-    spot: Drops.Spot?, csides: { number }?, coned: boolean?, pre: boolean?, from: Point?, ahead: boolean?, way: number?,
+    spot: Drops.Spot?, coned: boolean?, pre: boolean?, from: Point?, ahead: boolean?, way: number?,
     clear_rounds: number?, cleared_ci: number?, open_way: Nav.Walk?, home: boolean?, spot_at: number?, path: { Point }?, net: Net.Net?,
     door_id: string?, hurried: boolean?, calm: number?, since: number?, was_open: boolean?, look_t: number?, other_tried: boolean?, beside: boolean?,
     inside: Inside.Inside?, no_way_in: boolean?, up: number?, wheel_at: number?, told_out: boolean?, idle: number?,
     tries: number?, stranded: boolean?, strand_t: number?, phone_at: number?, pace: number?, lead: string?, order: number?,
-    hold: Hold?, yard: Drops.Yard?, others_in: boolean?, queue_t: number?, leave_at: number?, told_at: number? }
--- As the game's scripts do it: never a walk to a point off the nav mesh (the map's door point lies in the wall, and the
--- walk then never starts). The walk goes to the last point of a path from the game's foot path search to points in
--- front of the door: the search ends its path on the nav mesh by itself. Only the last metres through the doorway go
--- straight. When none of the first APPROACH_FRONT finds a path at all (crates on the doorstep), points beside them and
--- farther out are asked (metres out, to the side). The far side right after the front: a door can face away from the
--- street.
-local APPROACH_STEPS = { { 1.0, 0 }, { 0.0, 0 }, { 2.0, 0 }, { 1.0, 0, -1 }, { 2.0, 0, -1 } }
-local APPROACH_FRONT = 3
+    hold: Hold?, yard: Drops.Yard?, n: number?, others_in: boolean?, queue_t: number?, leave_at: number?, told_at: number?,
+    freed: boolean?,
+    band_at: number?,
+    danger: number? }
+-- As the game's scripts do it: never a walk to a point off the nav mesh. The walk goes to the last point of a path from
+-- the game's foot path search to points in front of the door: the search ends its path on the nav mesh by itself. Only
+-- the last metres through the doorway go straight.
+local APPROACH_STEPS = { 1.0, 0.0, 2.0 }
 -- No walk to the door, but its path ends this near: flat doors lie on stairs and walkways the search does not climb.
 local INSIDE_END = 12
 local APPROACH_RISE, APPROACH_BEHIND = 1.5, -0.3
@@ -162,9 +160,26 @@ type Watch = { ped: string, t: number, d: number, scenario: boolean?, spot: Drop
 local watched: { Watch } = {}
 local leaving: { Leaving } = {}
 
+function M.shut_doors(cab: string)
+    for _, e in leaving do
+        if e.cab == cab and e.out_at == nil and not yes("PED::IS_PED_SITTING_IN_VEHICLE", "h,h->b", e.ped, cab) then
+            return
+        end
+    end
+    for _, d in M.PASSENGER_DOORS do
+        local ok, ratio = call("VEHICLE::GET_VEHICLE_DOOR_ANGLE_RATIO", "h,i32->f32", cab, d)
+        if ok and type(ratio) == "number" and ratio > 0.05 then
+            call("VEHICLE::SET_VEHICLE_DOOR_SHUT", "h,i32,b->", cab, d, false)
+            log(string.format("door %d was open (%.2f), shut", d, ratio))
+        end
+    end
+end
+
 local function let_go(ped: string)
+    Voice.drop(ped)
     Mind.loose(ped)
     Mind.forget(ped)
+    unwaiting[ped] = nil
     call("ENTITY::SET_PED_AS_NO_LONGER_NEEDED", "buf->", handle_buffer(ped))
 end
 
@@ -181,7 +196,7 @@ end
 type Leaf = { id: string, unlocked: boolean }
 type Enter = { leaves: { Leaf }, mid: Point, fx: number, fy: number, t: number, max_ratio: number, unlocked: boolean,
     indoor: boolean, room: number, target: Point, swings: number, again: boolean?, limit: number, beside: string?, ask_t: number,
-    route: number?, routes: string }
+    route: number?, routes: string, before: Point, nearest: number, halt: string? }
 local ENTER_NEAR, PAIR_GAP, PAIR_ANGLE = 3.5, 3.2, math.rad(15)
 local NAV_IN, NAV_SNAP, NAV_LIMIT = { 3, 5 }, 2.0, 15
 -- The walk is "there" 1.3 m short of its point: one behind a door must lie this deep.
@@ -206,6 +221,23 @@ end
 local function same_axis(a: number, b: number): boolean
     local diff = math.abs(a - b) % math.pi
     return math.min(diff, math.pi - diff) < PAIR_ANGLE
+end
+
+local function leaves_of(doors: { Doors.Door }): { Leaf }
+    local main = if #doors > 0 then leaf_of(doors[1]) else nil
+    if main == nil then
+        return {}
+    end
+    local leaves = { main :: Leaf }
+    for i = 2, #doors do
+        local o = doors[i]
+        local second = leaf_of(o)
+        if second ~= nil and distance(o.p, doors[1].p) <= PAIR_GAP and same_axis(o.heading, doors[1].heading) then
+            table.insert(leaves, second :: Leaf)
+            break
+        end
+    end
+    return leaves
 end
 
 local function biggest_ratio(leaves: { Leaf }): number
@@ -268,33 +300,25 @@ local function begin_enter(e: Leaving, fp: Point): boolean
         return false
     end
     local doors, objects = Doors.near(e.door :: Point, ENTER_NEAR)
-    local main = if #doors > 0 then leaf_of(doors[1]) else nil
-    if main == nil then
+    local leaves = leaves_of(doors)
+    if #leaves == 0 then
         log(if #doors == 0 then string.format("no door object at the door (%d objects within %.1f m)", objects,
             ENTER_NEAR) else "door " .. doors[1].model .. " without a door id")
         return false
     end
-    local leaves = { main :: Leaf }
-    e.door_id = (main :: Leaf).id
-    for i = 2, #doors do
-        local o = doors[i]
-        local second = leaf_of(o)
-        if second ~= nil and distance(o.p, doors[1].p) <= PAIR_GAP and same_axis(o.heading, doors[1].heading) then
-            table.insert(leaves, second :: Leaf)
-            break
-        end
-    end
+    e.door_id = leaves[1].id
     local unlocked = false
     for _, l in leaves do
-        -- someone of theirs went through before: opened for each of them
-        local ours = e.others_in == true and Doors.ours(l.id)
+        local ours = (e.others_in == true or e.freed == true) and Doors.ours(l.id)
         if ours or Doors.locked(l.id) then
             if not ours and not e.home and not e.was_open then
                 e.door_id = l.id
                 e.why = "shop door locked"
                 return false
             end
-            l.unlocked = Doors.unlock(l.id)
+            l.unlocked = Doors.ahead(l.id, b :: Point, function()
+                return e.phase == "enter" and table.find(leaving, e) ~= nil
+            end)
             if not l.unlocked then
                 e.door_id = l.id
                 e.why = (if e.home then "house" else "shop") .. " door stays locked"
@@ -315,17 +339,17 @@ local function begin_enter(e: Leaving, fp: Point): boolean
         max_ratio = biggest_ratio(leaves), unlocked = unlocked,
         indoor = (doors[1].front or 0) ~= 0 or (doors[1].back or 0) ~= 0,
         room = if (doors[1].front or 0) > 0 then doors[1].front :: number else math.max(doors[1].back or 0, 0), target = target, swings = 0,
-        limit = NAV_LIMIT, ask_t = 0, routes = "" }
+        limit = NAV_LIMIT, ask_t = 0, routes = "", before = e.target or fp, nearest = math.huge }
     log(string.format("fare goes in by the game's own walk (%s; %s, %d of %d objects doors), to %.1f m inside",
         leaves[1].id, if unlocked then "unlocked by us, opened by the game away from the fare" else "not locked",
         #doors, objects, (target.x - b.x) * fx + (target.y - b.y) * fy))
     return true
 end
 
--- Assigned once `wait_there` is defined below.
+-- Assigned once `wait_at` is defined below.
 local wait_at: (Leaving) -> () = nil :: any
 
--- Who comes in after the first: arms crossed, a drink, to the left and the right of them.
+-- Who comes in after the first: to the left and the right of them.
 local BESIDES = { { does = 0x240964F6, aside = 1.2 }, { does = 0x68AA60CB, aside = -1.2 } } :: { [number]: { does: number, aside: number } }
 
 -- Through the doorway: on inside (ober_inside). Not through: waits at the door until out of view, as someone waiting to be let in (a
@@ -387,6 +411,31 @@ local function note_route(e: Leaving, n: Enter)
     end
 end
 
+local WALKS = 0.15
+local function halts(e: Leaving, n: Enter, fp: Point): boolean
+    if n.halt == "stops" then
+        if U.speed(e.ped) < WALKS then
+            n.halt = "stood"
+            Walk.start(e.ped, n.target, 0.5)
+        end
+        return true
+    end
+    if n.halt ~= nil or n.route ~= 1 or U.speed(e.ped) < WALKS then
+        return false
+    end
+    local d = distance(fp, n.before)
+    if d < n.nearest then
+        n.nearest = d
+        return false
+    end
+    Walk.forget(e.ped)
+    call("TASK::CLEAR_PED_TASKS", "h,b->", e.ped, false)
+    call("TASK::TASK_STAND_STILL", "h,i32->", e.ped, -1)
+    n.halt = "stops"
+    log(string.format("no way through the door after %.1f s: stands before the door", n.t))
+    return true
+end
+
 -- The other way in: "walking" while it is asked for and walked, "stuck" when there is none.
 local function beside(e: Leaving, n: Enter, fp: Point, dt: number): string
     n.ask_t += dt
@@ -433,7 +482,12 @@ local function enter_tick(e: Leaving, fp: Point?, dt: number): boolean
     local n = e.entering :: Enter
     n.t += dt
     n.max_ratio = math.max(n.max_ratio, biggest_ratio(n.leaves))
-    note_route(e, n)
+    if n.halt ~= "stops" then
+        note_route(e, n)
+    end
+    if fp ~= nil and halts(e, n, fp :: Point) then
+        return false
+    end
     local state = if n.beside ~= "asks" then Walk.tick(e.ped, dt) elseif fp ~= nil then beside(e, n, fp :: Point, dt) else "walking"
     if n.unlocked and n.max_ratio < 0.05 and n.t < SWING_WAIT * (#SWING + 1) then
         if n.swings < #SWING and n.t >= SWING_WAIT * (n.swings + 1) then
@@ -480,8 +534,9 @@ local function enter_tick(e: Leaving, fp: Point?, dt: number): boolean
     return false
 end
 
-local function approach_points(door: Point, outside: Point): ({ Point }, Point, number, number, { number })
-    local base = door
+local function approach_points(door: Drops.Door, from: Point): ({ Point }, Point, number, number)
+    local outside = door.outside or from
+    local base: Point = door
     local nx: number, ny: number = outside.x - door.x, outside.y - door.y
     local doors = Doors.near(door, ENTER_NEAR)
     local d = doors[1]
@@ -499,15 +554,13 @@ local function approach_points(door: Point, outside: Point): ({ Point }, Point, 
         nx, ny, len = 1, 0, 1
     end
     nx, ny = nx / len, ny / len
-    local out: { Point }, sides: { number } = {}, {}
-    for _, step in APPROACH_STEPS do
-        local o, s = step[1] * (step[3] or 1), step[2]
-        table.insert(out, { x = base.x + nx * o - ny * s, y = base.y + ny * o + nx * s, z = base.z })
-        table.insert(sides, step[3] or 1)
+    local out: { Point } = {}
+    for _, o in APPROACH_STEPS do
+        table.insert(out, { x = base.x + nx * o, y = base.y + ny * o, z = base.z })
     end
     log(string.format("door approach from the %s, %.1f m from the map's door", if base ~= door then "door object"
         else "map's door", distance(base, door)))
-    return out, base, nx, ny, sides
+    return out, base, nx, ny
 end
 
 local function leaving_of(fare: string): (Leaving?, number)
@@ -519,34 +572,40 @@ local function leaving_of(fare: string): (Leaving?, number)
     return nil, 0
 end
 
-local function goals_of(yard: Drops.Yard): { Goal }
+local function goals_of(yard: Drops.Yard, n: number?): { Goal }
     local goals: { Goal } = {}
     for _, s in yard.spots do
         local does: Drops.Spot = { x = s.x, y = s.y, z = s.z, heading = s.heading, scenario = Scen.like(s.scenario) }
         table.insert(goals, math.random(1, #goals + 1), { p = { x = s.x, y = s.y, z = s.z }, spot = does })
     end
     table.insert(goals, { p = yard.back, hand = yard.hand })
+    local maps = 0
+    for i, lot in if n ~= nil then Drops.lots(yard, n) else {} do
+        local own, q = lot[2].kind == 0, lot[#lot]
+        table.insert(goals, math.random(if own then maps + 1 else 1, i), { p = { x = q.x, y = q.y, z = q.z }, lot = lot, ways = {} })
+        maps += if own then 0 else 1
+    end
     return goals
 end
 
-local function new_leaving(fare: string, cab: string?, door: Point?, yard: Drops.Yard?, fp: Point?, home: boolean?): Leaving
+local function new_leaving(fare: string, cab: string?, door: Drops.Door?, yard: Drops.Yard?, fp: Point?, home: boolean?, n: number?): Leaving
     local e: Leaving = { ped = fare, cab = cab, t = 0, out_at = nil, door = door,
         phase = if door ~= nil then "plan" else "no_way", cands = {}, ci = 1, ask_t = 0, hidden = 0,
-        why = if door ~= nil then nil else "no door to go in by", nx = 0, ny = 0, home = home }
+        why = if door ~= nil then nil else "no door to go in by", nx = 0, ny = 0, home = home, yard = yard }
     if door ~= nil and fp ~= nil then
-        e.cands, e.base, e.nx, e.ny, e.csides = approach_points(door :: Point, fp :: Point)
+        e.cands, e.base, e.nx, e.ny = approach_points(door :: Drops.Door, fp :: Point)
     elseif yard ~= nil then
-        e.goals, e.phase, e.why = goals_of(yard :: Drops.Yard), "yard_plan", nil
+        e.goals, e.n, e.phase, e.why = goals_of(yard :: Drops.Yard, n), n, "yard_plan", nil
     end
     return e
 end
 
 -- Planned while the fare still rides: the path search takes one request a second.
-function M.plan_ahead(fare: string, stop: Point, door: Point?, yard: Drops.Yard?, home: boolean?)
+function M.plan_ahead(fare: string, stop: Point, door: Drops.Door?, yard: Drops.Yard?, home: boolean?, n: number?)
     if leaving_of(fare) ~= nil or (door == nil and yard == nil) then
         return
     end
-    local e = new_leaving(fare, nil, door, yard, stop, home)
+    local e = new_leaving(fare, nil, door, yard, stop, home, if n ~= nil and n > 1 then n else nil)
     e.pre, e.from, e.ahead = true, stop, true
     table.insert(leaving, e)
     log("walk after the ride planned ahead from the stop")
@@ -558,8 +617,8 @@ end
 -- `runs`: in a hurry, the walk to the door or the lot at a run.
 -- The word to get out is given once the cab stands.
 local STANDS = 1.0
-function M.release(fare: string, cab: string?, door: Point?, yard: Drops.Yard?, home: boolean?, no_way_in: boolean?,
-    stranded: boolean?, runs: boolean?)
+function M.release(fare: string, cab: string?, door: Drops.Door?, yard: Drops.Yard?, home: boolean?, no_way_in: boolean?,
+    stranded: boolean?, runs: boolean?, wait: number?)
     if not exists(fare) then
         return
     end
@@ -569,10 +628,10 @@ function M.release(fare: string, cab: string?, door: Point?, yard: Drops.Yard?, 
     local leave_at: number? = nil
     if cab ~= nil then
         local oks, seated = call("PED::IS_PED_SITTING_IN_VEHICLE", "h,h->b", fare, cab)
-        if oks and seated and U.speed(cab) < STANDS then
+        if oks and seated and (wait or 0) == 0 and U.speed(cab) < STANDS then
             call("TASK::TASK_LEAVE_VEHICLE", "h,h,i32,u64,u64,u64,i32->", fare, cab, 0, 0, 0, 0, 0)
         elseif oks and seated then
-            leave_at = U.clock
+            leave_at = U.clock + (wait or 0)
         end
     end
     local ahead, at = leaving_of(fare)
@@ -581,6 +640,7 @@ function M.release(fare: string, cab: string?, door: Point?, yard: Drops.Yard?, 
         if a.pre and (door ~= nil or yard ~= nil) and (if door ~= nil then a.door ~= nil
             and distance(a.door :: Point, door :: Point) < 0.5 else a.door == nil) then
             a.pre, a.cab, a.t, a.no_way_in, a.leave_at = nil, cab, 0, no_way_in, leave_at
+            a.told_at = if cab ~= nil then U.clock else nil
             a.pace = if runs then 2 else nil
             log("walk planned ahead: " .. a.phase)
             return
@@ -592,6 +652,7 @@ function M.release(fare: string, cab: string?, door: Point?, yard: Drops.Yard?, 
     end
     local e = new_leaving(fare, cab, door, yard, position(fare), home)
     e.no_way_in, e.stranded, e.leave_at = no_way_in, stranded, leave_at
+    e.told_at = if cab ~= nil then U.clock else nil
     e.pace = if runs then 2 else nil
     table.insert(leaving, e)
 end
@@ -611,15 +672,9 @@ end
 -- Let out at a stop on the way of a ride with several: told again every TOLD_AGAIN seconds they still sit in the standing cab (the word is
 -- lost in a rolling cab and at a blocked door), whether that ride is still on or not.
 local TOLD_AGAIN = 5
-function M.insist(ped: string)
-    local e = leaving_of(ped)
-    if e ~= nil then
-        e.told_at = U.clock
-    end
-end
 
 -- Someone who rode along with `lead` gets out (after `wait` seconds) and leaves, held by `hold` until it lets them go on.
-export type Goal_of = { door: Point?, yard: Drops.Yard?, home: boolean?, no_way_in: boolean?, stranded: boolean? }
+export type Goal_of = { door: Drops.Door?, yard: Drops.Yard?, home: boolean?, no_way_in: boolean?, stranded: boolean? }
 function M.join(ped: string, cab: string?, lead: string, order: number, hold: Hold, to: Goal_of, wait: number)
     if not exists(ped) then
         return
@@ -636,6 +691,7 @@ function M.join(ped: string, cab: string?, lead: string, order: number, hold: Ho
         oks, seated = call("PED::IS_PED_SITTING_IN_VEHICLE", "h,h->b", ped, cab)
     end
     e.leave_at = if oks and seated then U.clock + wait else nil
+    e.told_at = if cab ~= nil then U.clock else nil
     table.insert(leaving, e)
 end
 
@@ -654,6 +710,11 @@ function M.phase(ped: string): (string?, boolean)
         return nil, false
     end
     return e.phase, e.out_at ~= nil
+end
+
+function M.held(ped: string): boolean
+    local e = leaving_of(ped)
+    return e ~= nil and e.hold ~= nil
 end
 
 -- The way planned for them, once it is.
@@ -692,19 +753,116 @@ local function house_point(e: Leaving): Point?
     return nil
 end
 
--- 40000: no heading of ours, as the game's scripts give it. Beside someone who walks already: with them, as the game
--- has people walk together.
-local WITH_RANGE = 25
+local NO_HEADING = 40000.0
 local function wander(e: Leaving)
     e.phase = "wander"
-    local o = e.lead
-    local op, fp = if o ~= nil and o ~= e.ped and exists(o) then position(o) else nil, position(e.ped)
-    if op ~= nil and fp ~= nil and distance(op :: Point, fp :: Point) < WITH_RANGE then
-        call("TASK::TASK_WANDER_AND_CONVERSE_WITH_PED", "h,h,b,b->", e.ped, o, false, false)
-    else
-        call("TASK::TASK_WANDER_STANDARD", "h,f32,i32->", e.ped, 40000.0, 0)
-    end
+    call("TASK::TASK_WANDER_STANDARD", "h,f32,i32->", e.ped, NO_HEADING, 0)
     call("PED::SET_PED_KEEP_TASK", "h,b->", e.ped, true)
+end
+
+local PAIRS = "0xF4E1CC968F0BF09E" -- vise-validate: ignore
+type Band = { group: string, people: { string } }
+local bands: { Band } = {}
+local band_t = 0
+
+local function is_group(group: any): boolean
+    return type(group) == "string" and yes("PED::DOES_GROUP_EXIST", "h->b", group)
+end
+
+local function disband(b: Band)
+    if is_group(b.group) then
+        call("PED::REMOVE_GROUP", "h->", b.group)
+    end
+end
+
+local function bands_tick(dt: number)
+    band_t += dt
+    if #bands == 0 or band_t < 1 then
+        return
+    end
+    band_t = 0
+    for i = #bands, 1, -1 do
+        local left = false
+        for _, ped in bands[i].people do
+            left = left or exists(ped)
+        end
+        if not left then
+            disband(bands[i])
+            table.remove(bands, i)
+        end
+    end
+end
+
+local function band(all: { Leaving }): boolean
+    local ok, group = call("PED::_CREATE_PED_GROUP_WITH_FORMATION", "u64,b->h", PAIRS, false)
+    if not ok or not is_group(group) then
+        return false
+    end
+    local people: { string } = {}
+    table.insert(bands, { group = group, people = people })
+    local theirs = 0
+    for i, e in all do
+        if i == 1 then
+            call("PED::SET_PED_AS_GROUP_LEADER", "h,h,b->", e.ped, group, true)
+            call("TASK::_TASK_WANDER_WITH_FLAGS", "h,f32,i32->", e.ped, NO_HEADING, 0)
+        else
+            call("PED::SET_PED_AS_GROUP_MEMBER", "h,h->", e.ped, group)
+            call("TASK::_TASK_UNALERTED", "h->", e.ped)
+        end
+        call("PED::SET_PED_KEEP_TASK", "h,b->", e.ped, true)
+        e.phase = "wander"
+        table.insert(people, e.ped)
+        local okg, g = call("PED::GET_PED_GROUP_INDEX", "h->h", e.ped)
+        theirs += if okg and g == group then 1 else 0
+    end
+    log(string.format("%d set off as a group of the game's (%d in it)", #all, theirs))
+    return true
+end
+
+local HELD_LIMIT, BAND_EVERY = 12, 1
+local function with_tick(e: Leaving, dt: number)
+    e.queue_t = (e.queue_t or 0) + dt
+    local l = leaving_of(e.lead :: string)
+    if l == nil or l.phase ~= "with" or (l.out_at == nil and l ~= e and (e.queue_t :: number) > HELD_LIMIT) then
+        local was = e.lead
+        for _, o in leaving do
+            if o.lead == was and (o.phase == "with" or o.hold ~= nil) then
+                o.lead = e.ped
+            end
+        end
+    elseif l ~= e then
+        return
+    end
+    local all, free = { e }, M.unwait(e.ped)
+    for _, o in leaving do
+        if o ~= e and o.lead == e.ped then
+            if o.out_at == nil then
+                free = free and (e.queue_t :: number) > HELD_LIMIT
+            elseif o.phase == "with" and o.hold == nil then
+                free = M.unwait(o.ped) and free
+                table.insert(all, o)
+            elseif o.hold ~= nil then
+                free = free and (e.queue_t :: number) > HELD_LIMIT
+            end
+        end
+    end
+    if not free then
+        return
+    end
+    if e.danger ~= nil and e.cab ~= nil and exists(e.cab) then
+        M.shut_doors(e.cab :: string)
+    end
+    if #all == 1 then
+        wander(e)
+    elseif U.clock >= (e.band_at or 0) and not band(all) then
+        if e.band_at == nil then
+            log("no group of the game's is free: they stay together where they are until one is")
+            for _, o in all do
+                call("TASK::TASK_STAND_STILL", "h,i32->", o.ped, -1)
+            end
+        end
+        e.band_at = U.clock + BAND_EVERY
+    end
 end
 
 local function known_by(e: Leaving, fp: Point): Point
@@ -712,25 +870,50 @@ local function known_by(e: Leaving, fp: Point): Point
     return e.door or (if goals ~= nil and #goals > 0 then goals[#goals].p else fp)
 end
 
-local function net_off(e: Leaving, why: string)
+local function keep_fall(e: Leaving, why: string)
     local fp, player = position(e.ped), H.player_ped()
     if fp ~= nil then
         local n = Net.begin(e.ped, string.format("%s, %s", e.why or "?", why), known_by(e, fp), e.door_id, nil, 0,
             if player ~= nil then position(player) else nil)
         Net.ended(n, "walks off")
     end
+end
+
+local function net_off(e: Leaving, why: string)
+    keep_fall(e, why)
     wander(e)
 end
 
+local function all_off(h: Leaving, all: { Leaving }, why: string, fall: boolean)
+    h.why = why
+    local all_out = true
+    for _, o in all do
+        all_out = all_out and o.out_at ~= nil
+    end
+    for _, o in all do
+        Walk.forget(o.ped)
+        Nav.drop(o.ask)
+        o.ask, o.entering, o.hold, o.n = nil, nil, nil, nil
+        -- (an action they were at is played to its end first, "with" waits for it)
+        if o.out_at ~= nil and M.unwait(o.ped) and all_out then
+            call("TASK::CLEAR_PED_TASKS", "h,b->", o.ped, false)
+        end
+        o.lead, o.phase, o.queue_t, o.hidden = h.ped, "with", 0, 0
+    end
+    log(why .. ": they go off together")
+    if fall and not h.stranded then
+        keep_fall(h, "with others")
+    end
+end
+
 -- Several who rode together and nobody of them got in: off together, the fall kept once. False when the lead has a place of
--- their own already (`e` is alone with it). `lot`: also who is on the way to a place on the lot or at one.
+-- their own already (`e` is alone with it).
 local TOGETHER = { walk = true, queue = true, enter = true, plan = true, ready = true, no_way = true }
-local ON_LOT = { yard_plan = true, yard_ready = true, yard_walk = true, spot_start = true, spot = true, behind = true }
-local function off_together(e: Leaving, why: string, lot: boolean?): boolean
+local function off_together(e: Leaving, why: string): boolean
     local head: Leaving? = if e.lead == e.ped or leaving_of(e.lead :: string) == nil then e else nil
     local all: { Leaving } = {}
     for _, o in leaving do
-        if o == e or (o.lead == e.lead and o.hold == nil and o.out_at ~= nil and (TOGETHER[o.phase] or (lot and ON_LOT[o.phase]))) then
+        if o == e or (o.lead == e.lead and o.hold == nil and o.out_at ~= nil and TOGETHER[o.phase]) then
             table.insert(all, o)
             head = head or (if o.ped == e.lead then o else nil)
         end
@@ -738,26 +921,48 @@ local function off_together(e: Leaving, why: string, lot: boolean?): boolean
     if head == nil then
         return false
     end
-    local h = head :: Leaving
-    h.why = why
-    for _, o in all do
-        Walk.forget(o.ped)
-        Nav.drop(o.ask)
-        o.ask, o.entering = nil, nil
-        -- (an action they were at is played to its end first, "with" waits for it)
-        if o == h or M.unwait(o.ped) then
-            call("TASK::CLEAR_PED_TASKS", "h,b->", o.ped, false)
-        end
-        o.lead = h.ped
-        if o ~= h then
-            o.phase, o.queue_t = "with", 0
+    all_off(head :: Leaving, all, why, true)
+    return true
+end
+
+function M.off(people: { string }, why: string, fall: boolean)
+    local all: { Leaving } = {}
+    for _, ped in people do
+        local e = leaving_of(ped)
+        if e ~= nil then
+            table.insert(all, e)
         end
     end
-    log(why .. ": they go off together")
-    if h.stranded then
-        wander(h)
+    if #all > 0 then
+        all_off(all[1], all, why, fall)
+    end
+end
+
+local RELEASE_AFTER = 1
+local APART = { inside = true, confront = true, dragged = true, car = true }
+local function off_in_danger(e: Leaving, why: string): boolean
+    local all: { Leaving }, rest: { Leaving } = {}, {}
+    for _, o in leaving do
+        if e.lead ~= nil and o.lead == e.lead and not APART[o.phase] then
+            table.insert(all, o)
+        end
+    end
+    if #all < 2 or APART[e.phase] then
+        return false
+    end
+    table.sort(all, function(a: Leaving, b: Leaving): boolean
+        return (a.order or 0) < (b.order or 0)
+    end)
+    for _, o in all do
+        o.danger = if o.phase == "wander" then RELEASE_AFTER else 0
+        if o.phase ~= "wander" then
+            table.insert(rest, o)
+        end
+    end
+    if #rest > 0 then
+        all_off(rest[1], rest, why, false)
     else
-        net_off(h, "with others")
+        log(why .. ": the game's as they are, together")
     end
     return true
 end
@@ -976,10 +1181,27 @@ wait_at = function(e: Leaving)
     into_net(e, true)
 end
 
+local TO_THE_DOOR = { walk = true, queue = true, enter = true }
+local function unlock_ahead(e: Leaving)
+    local b = e.base
+    if e.door == nil or b == nil or e.no_way_in or not (e.home or e.was_open) then
+        return
+    end
+    for _, l in leaves_of((Doors.near(e.door :: Point, ENTER_NEAR))) do
+        if (Doors.ours(l.id) or Doors.locked(l.id)) and Doors.ahead(l.id, b :: Point, function()
+            return (leaving_of(e.ped)) == e and TO_THE_DOOR[e.phase] == true
+        end) then
+            e.freed = true
+            log(string.format("door %s unlocked as they set out", l.id))
+        end
+    end
+end
+
 local function start_walk(e: Leaving)
     local t = e.target :: Point
     if Walk.start(e.ped, t, 0.5, false, APPROACH_RISE, e.pace, e.way) then
         e.phase = "walk"
+        unlock_ahead(e)
     else
         linger(e, "no walk could be given")
     end
@@ -1018,10 +1240,9 @@ local function plan_tick(e: Leaving, dt: number)
     e.ask = nil
     e.ask_t = 0
     local b = e.base or e.cands[e.ci]
-    local side = if e.csides ~= nil then (e.csides :: { number })[e.ci] or 1 else 1
     local function fits(w: Nav.Walk): (boolean, number)
         local last = w.points[#w.points]
-        local ahead = ((last.x - b.x) * e.nx + (last.y - b.y) * e.ny) * side
+        local ahead = (last.x - b.x) * e.nx + (last.y - b.y) * e.ny
         return distance(last, b) <= PATH_END_DOOR and math.abs(last.z - b.z) <= APPROACH_RISE and ahead >= APPROACH_BEHIND
             and w.length <= PATH_LONGEST, ahead
     end
@@ -1037,7 +1258,6 @@ local function plan_tick(e: Leaving, dt: number)
                 return
             end
             e.target, e.path, e.way = last, w.points, w.length
-            e.nx, e.ny = e.nx * side, e.ny * side
             log(string.format("walk to the door: %.0f m, %+.1f m (%d points, approach point %d)", w.length,
                 last.z - (fp :: Point).z, #w.points, e.ci))
             if e.out_at ~= nil and e.hold == nil then
@@ -1056,9 +1276,6 @@ local function plan_tick(e: Leaving, dt: number)
         log(string.format("approach point %d: %s", e.ci, state))
     end
     next_goal(e, what)
-    if e.ci > APPROACH_FRONT and e.near_end ~= nil then
-        e.ci = #e.cands + 1
-    end
 end
 
 -- The goal's spot is someone else's: another spot of the lot that is free, else the net (phone, then what the game has free
@@ -1075,78 +1292,6 @@ local function taken(e: Leaving, s: Drops.Spot): boolean
     return Scen.taken(e.ped, s, theirs)
 end
 
--- The place on the lot they go to or are at.
-local function goal_of(o: Leaving): Goal?
-    return o.goal or (if o.goals ~= nil then (o.goals :: { Goal })[o.ci] else nil)
-end
-
--- Another of theirs goes to that place or is there.
-local function theirs_at(e: Leaving, p: Point): boolean
-    for _, o in if e.order ~= nil then leaving else {} do
-        local og = if o ~= e and o.lead == e.lead then goal_of(o) else nil
-        if og ~= nil and og.spot ~= nil and distance(og.p, p) < 0.3 then
-            return true
-        end
-    end
-    return false
-end
-
-local function beside_goal(s: Drops.Spot): Goal
-    return { p = { x = s.x, y = s.y, z = s.z }, looked = true, beside = true,
-        spot = { x = s.x, y = s.y, z = s.z, heading = s.heading, scenario = Scen.standing(s.scenario) } }
-end
-
--- `e` gives up the spot `s` for `to`: whoever of theirs was to stand beside it goes along.
-local function come_along(e: Leaving, s: Drops.Spot, to: Drops.Spot)
-    for _, o in if e.order ~= nil then leaving else {} do
-        local og = if o ~= e and o.lead == e.lead and ON_LOT[o.phase] then goal_of(o) else nil
-        if og == nil or not og.beside or distance(og.p, s) >= 0.3 then
-            continue
-        end
-        log("one of theirs was to stand beside it: goes along")
-        local goals = { beside_goal(to) }
-        for _, g in o.goals :: { Goal } do
-            if g.spot == nil then
-                table.insert(goals, g)
-            end
-        end
-        Walk.forget(o.ped)
-        Nav.drop(o.ask)
-        if M.unwait(o.ped) then
-            call("TASK::CLEAR_PED_TASKS", "h,b->", o.ped, false)
-        end
-        o.goals, o.goal, o.ci, o.ask, o.ask_t, o.cleared_ci, o.phase = goals, nil, 1, nil, 0, nil, "yard_plan"
-        o.hold = function(_dt: number): string
-            -- "with": the first is off as a pedestrian by now
-            return if not M.unwait(o.ped) then "stay" elseif e.phase == "wander" then "with" else "go"
-        end
-    end
-end
-
--- Several who rode together, no spot of the lot left: beside the one of them who has theirs; nobody has (strangers
--- stand on all the first and this one could go to): off together.
-local function with_theirs(e: Leaving, s: Drops.Spot): boolean
-    for _, o in leaving do
-        local og = if o ~= e and o.lead == e.lead and ON_LOT[o.phase] then goal_of(o) else nil
-        local t = if og ~= nil and not og.beside then og.spot else nil
-        if t ~= nil and distance(t, s) >= 0.3 and (o.phase == "spot" or not taken(e, t)) then
-            log(string.format("spot %08X is taken: beside one of theirs at another", s.scenario))
-            table.insert(e.goals :: { Goal }, 1, beside_goal(t))
-            e.goal, e.ci, e.ask, e.ask_t, e.cleared_ci, e.phase = nil, 1, nil, 0, nil, "yard_plan"
-            come_along(e, s, t)
-            return true
-        end
-    end
-    local l = leaving_of(e.lead :: string)
-    if l ~= nil and l ~= e then
-        local lg = goal_of(l)
-        if l.phase == "spot" or lg == nil or lg.spot == nil or not taken(e, lg.spot :: Drops.Spot) then
-            return false
-        end
-    end
-    return off_together(e, e.why or "?", true)
-end
-
 local function spot_taken(e: Leaving, fp: Point): boolean
     local goals = e.goals :: { Goal }
     local g = goals[e.ci]
@@ -1160,17 +1305,13 @@ local function spot_taken(e: Leaving, fp: Point): boolean
         call("TASK::CLEAR_PED_TASKS", "h,b->", e.ped, false)
     end
     for i, o in goals do
-        if o.spot ~= nil and not taken(e, o.spot :: Drops.Spot) and not theirs_at(e, o.p) then
+        if o.spot ~= nil and not taken(e, o.spot :: Drops.Spot) then
             log(string.format("spot %08X is taken: to another one", (s :: Drops.Spot).scenario))
             e.goal, e.ci, e.ask, e.ask_t, e.cleared_ci, e.phase = nil, i, nil, 0, nil, "yard_plan"
-            come_along(e, s :: Drops.Spot, o.spot :: Drops.Spot)
             return true
         end
     end
     e.why = string.format("spot %08X taken", (s :: Drops.Spot).scenario)
-    if e.order ~= nil and with_theirs(e, s :: Drops.Spot) then
-        return true
-    end
     into_net(e, distance(fp, s :: Drops.Spot) < SPOT_ASIDE)
     return true
 end
@@ -1218,10 +1359,11 @@ local function yard_plan_tick(e: Leaving, dt: number)
     e.ask = nil
     e.ask_t = 0
     local g = goals[e.ci]
-    local what = if g.spot ~= nil then string.format("spot %08X", (g.spot :: Drops.Spot).scenario) else "back"
+    local what = if g.spot ~= nil then string.format("spot %08X", (g.spot :: Drops.Spot).scenario)
+        elseif g.lot ~= nil then string.format("places for %d", #(g.lot :: Drops.Lot)) else "back"
     local function fits(w: Nav.Walk): boolean
         local last = w.points[#w.points]
-        return distance(last, g.p) <= (if g.spot ~= nil then SPOT_END elseif g.hand then HAND_END else BACK_END)
+        return distance(last, g.p) <= (if g.spot ~= nil or g.lot ~= nil then SPOT_END elseif g.hand then HAND_END else BACK_END)
             and math.abs(last.z - g.p.z) <= YARD_RISE and w.length <= PATH_LONGEST
     end
     local found = if state == "found" then walk else nil
@@ -1233,6 +1375,15 @@ local function yard_plan_tick(e: Leaving, dt: number)
         if fits(w) then
             if as_found == nil and not clear_way(e, w, "house without a door, " .. what) then
                 return
+            end
+            if g.lot ~= nil then
+                local lot, ways = g.lot :: Drops.Lot, g.ways :: { Way }
+                table.insert(ways, 1, { to = last, length = w.length })
+                local q = lot[#lot - #ways]
+                if q ~= nil then
+                    g.p, e.open_way, e.clear_rounds = { x = q.x, y = q.y, z = q.z }, nil, 0
+                    return
+                end
             end
             e.goal, e.target, e.path, e.way = g, last, w.points, w.length
             if g.spot ~= nil then
@@ -1341,10 +1492,6 @@ local function at_spot(e: Leaving, s: Drops.Spot)
     Walk.forget(e.ped)
     e.spot = s
     e.beside = e.goal ~= nil and (e.goal :: Goal).beside
-    local fp, op = position(e.ped), if e.beside and (e.order or 0) > 0 then position(e.lead :: string) else nil
-    if fp ~= nil and op ~= nil then
-        s.heading = math.deg(math.atan2(-(op.x - fp.x), op.y - fp.y))
-    end
     spot_scenario(e)
 end
 
@@ -1389,12 +1536,16 @@ local function spot_check(e: Leaving, dt: number)
 end
 
 -- Left to the game at once, a fare at a spot walks off.
+local function left_there(e: Leaving)
+    log(string.format("fare left at the spot %.0f s after the start, the player is gone", e.t - (e.spot_at or e.t)))
+    let_go(e.ped)
+    table.insert(watched, { ped = e.ped, t = 0, d = -1, spot = e.spot :: Drops.Spot })
+end
+
 local function spot_tick(e: Leaving, dt: number, gone: boolean): boolean
     e.hidden = if gone then e.hidden + dt else 0
     if e.hidden >= HIDDEN_SECONDS then
-        log(string.format("fare left at the spot %.0f s after the start, the player is gone", e.t - (e.spot_at or e.t)))
-        let_go(e.ped)
-        table.insert(watched, { ped = e.ped, t = 0, d = -1, spot = e.spot :: Drops.Spot })
+        left_there(e)
         return true
     end
     e.ask_t += dt
@@ -1454,32 +1605,40 @@ local DANGER_RANGE = 40
 M.DANGER_EVERY = 0.5
 -- IS_PED_IN_COMBAT with an empty handle: in combat with anyone.
 local NOBODY = string.rep("\0", 16)
+local ROBBERY = 129
 local danger_t = 0
-function M.danger(p: Point, player: string?): string?
+function M.danger(p: Point, player: string?): (string?, Point?, boolean?)
     local okx, boom = call("FIRE::IS_EXPLOSION_IN_SPHERE", "i32,v3,f32->b", -1, p.x, p.y, p.z, DANGER_RANGE)
     if okx and boom == true then
-        return "an explosion"
+        return "an explosion", nil, false
     end
     local pp = if player ~= nil then position(player :: string) else nil
     if pp ~= nil and distance(pp :: Point, p) <= DANGER_RANGE then
         local oks, shooting = call("PED::IS_PED_SHOOTING", "h->b", player)
         if oks and shooting == true then
-            return "the player shooting"
+            return "the player shooting", pp, true
         end
         local okm, melee = call("PED::IS_PED_IN_MELEE_COMBAT", "h->b", player)
         if okm and melee == true then
-            return "the player fighting"
+            return "the player fighting", pp, true
         end
     end
     -- asked twice a second: two calls a person, who it is only of the few who shoot or fight
     for _, ped in Peds.scan(p.x, p.y, p.z, DANGER_RANGE, Peds.PED_TYPE).handles do
         local oks, shooting = call("PED::IS_PED_SHOOTING", "h->b", ped)
         local okc, fighting = call("PED::IS_PED_IN_COMBAT", "h,h->b", ped, NOBODY)
-        if ((oks and shooting == true) or (okc and fighting == true)) and Peds.ordinary(ped, true) then
-            return if oks and shooting == true then "someone shooting" else "someone fighting"
+        if ((oks and shooting == true) or (okc and fighting == true)) and Peds.ordinary(ped, true, true) then
+            local at = position(ped)
+            return string.format("someone %s, %.0f m off, %s", if oks and shooting == true then "shooting" else "fighting",
+                if at ~= nil then distance(at :: Point, p) else -1,
+                if yes("PED::IS_PED_IN_ANY_VEHICLE", "h,b,b,b->b", ped, false, false, false) then "in a car" else "on foot"), at, false
         end
     end
-    return nil
+    local okr, robbery = call("EVENT::IS_SHOCKING_EVENT_IN_SPHERE", "i32,v3,f32->b", ROBBERY, p.x, p.y, p.z, DANGER_RANGE)
+    if okr and robbery == true then
+        return "a robbery", nil, false
+    end
+    return nil, nil, nil
 end
 
 -- Out of our hands, to react to the danger as the game's people do.
@@ -1492,6 +1651,10 @@ end
 function M.own(ped: string)
     unplan(ped)
     let_go(ped)
+end
+
+function M.back(ped: string)
+    unplan(ped)
 end
 
 -- Kept as ours, a body lies there for good.
@@ -1609,13 +1772,14 @@ local function net_end(e: Leaving, how: string)
     e.net = nil
 end
 
-local function from_here(e: Leaving, fp: Point)
+local function from_here(e: Leaving, fp: Point, n: number?)
+    Nav.drop(e.ask)
     e.ci, e.ask, e.ask_t, e.target, e.near_end, e.cleared_ci = 1, nil, 0, nil, nil, nil
-    if e.goals == nil and e.yard ~= nil then
-        e.goals = goals_of(e.yard :: Drops.Yard)
+    if e.yard ~= nil and (e.goals == nil or e.n ~= n) then
+        e.goals, e.n = goals_of(e.yard :: Drops.Yard, n), n
     end
     if e.door ~= nil then
-        e.cands, e.base, e.nx, e.ny, e.csides = approach_points(e.door :: Point, fp)
+        e.cands, e.base, e.nx, e.ny = approach_points(e.door :: Drops.Door, fp)
         e.phase = "plan"
     elseif e.goals ~= nil then
         e.phase = "yard_plan"
@@ -1625,10 +1789,12 @@ local function from_here(e: Leaving, fp: Point)
 end
 
 local function set_off(e: Leaving, fp: Point?)
-    if e.phase == "ready" then
+    if e.n ~= nil and fp ~= nil then
+        from_here(e, fp)
+    elseif e.phase == "ready" then
         start_walk(e)
     elseif e.phase == "yard_ready" then
-        -- beside one of theirs: they stop short of them, a walk ends some 0.7 m past its word
+        -- a walk ends some 0.7 m past its word
         local short = e.goal ~= nil and (e.goal :: Goal).beside == true
         if Walk.start(e.ped, e.target :: Point, if short then 1.1 else 0.5, false, APPROACH_RISE, e.pace, e.way) then
             e.phase = "yard_walk"
@@ -1642,38 +1808,73 @@ local function set_off(e: Leaving, fp: Point?)
     end
 end
 
--- The spots of the lead's lot nobody of theirs goes to; with none left, beside the lead.
-local function spots_left(e: Leaving, l: Leaving): { Goal }
-    local free: { Goal }, backs: { Goal }, theirs: Drops.Spot? = {}, {}, nil
-    for _, g in l.goals :: { Goal } do
-        local s = g.spot
-        if s == nil then
-            table.insert(backs, { p = g.p, hand = g.hand })
-            continue
-        end
-        if theirs_at(e, g.p) then
-            theirs = theirs or s
-        else
-            table.insert(free, math.random(1, #free + 1), { p = g.p,
-                spot = { x = s.x, y = s.y, z = s.z, heading = s.heading, scenario = Scen.like(s.scenario) } })
-        end
+function M.plan_for(ped: string, n: number)
+    local e = leaving_of(ped)
+    if e == nil or e.yard == nil or e.n == n then
+        return
     end
-    if #free == 0 and theirs ~= nil then
-        table.insert(free, beside_goal(theirs :: Drops.Spot))
+    local fp = position(ped)
+    if fp ~= nil then
+        from_here(e, fp :: Point, n)
     end
-    table.move(backs, 1, #backs, #free + 1, free)
-    return free
 end
 
--- Where the lead goes: by that walk's plan, to another spot of the same lot, or off with them.
+function M.lot(ped: string): (Drops.Lot?, { Way }, boolean)
+    local e = leaving_of(ped)
+    local g = if e ~= nil and e.goals ~= nil then (e.goals :: { Goal })[e.ci] else nil
+    if e == nil or g == nil or g.lot == nil or (e.phase ~= "yard_plan" and e.phase ~= "yard_ready") then
+        return nil, {}, false
+    end
+    return if e.phase == "yard_ready" then g.lot else nil, g.ways or {}, true
+end
+
+function M.next_lot(ped: string)
+    local e = leaving_of(ped)
+    if e ~= nil and e.phase == "yard_ready" then
+        next_goal(e, "places for several")
+        e.goal, e.target, e.ask_t, e.phase = nil, nil, 0, "yard_plan"
+    end
+end
+
+function M.to_place(ped: string, way: Way, q: Point, h: number, does: number)
+    local e = leaving_of(ped)
+    if e == nil then
+        return
+    end
+    local goals: { Goal } = { { p = { x = q.x, y = q.y, z = q.z }, looked = true, spot = { x = q.x, y = q.y, z = q.z, heading = math.round(math.deg(h)) % 360, scenario = does } } }
+    if e.yard ~= nil then
+        table.insert(goals, { p = (e.yard :: Drops.Yard).back, hand = (e.yard :: Drops.Yard).hand })
+    end
+    Walk.start(ped, way.to, 0.5, false, APPROACH_RISE, nil, way.length)
+    e.goals, e.goal, e.ci, e.n, e.phase = goals, goals[1], 1, nil, "held"
+end
+
+function M.at_place(ped: string, does: number)
+    local e = leaving_of(ped)
+    local s = if e ~= nil and e.goal ~= nil then (e.goal :: Goal).spot else nil
+    if e == nil or e.hold == nil or s == nil then
+        return
+    end
+    if e.phase ~= "spot" then
+        e.phase, e.spot, e.spot_at = "spot", s, e.t
+    end
+    s.scenario = does
+end
+
 local function go_with(e: Leaving, fp: Point)
     local l = leaving_of(e.lead :: string)
-    if l == nil then
+    if l ~= nil and l.phase == "with" then
+        e.phase, e.queue_t = "with", 0
+    elseif l == nil or l.phase == "wander" then
         from_here(e, fp)
-    elseif l.phase == "wander" then
-        wander(e)
     elseif l.goals ~= nil then
-        e.goals, e.ci, e.ask, e.ask_t, e.cleared_ci, e.phase = spots_left(e, l), 1, nil, 0, nil, "yard_plan"
+        local goals: { Goal } = {}
+        for _, g in l.goals :: { Goal } do
+            if g.spot == nil and g.lot == nil then
+                table.insert(goals, { p = g.p, hand = g.hand })
+            end
+        end
+        e.goals, e.ci, e.ask, e.ask_t, e.cleared_ci, e.phase = goals, 1, nil, 0, nil, "yard_plan"
     elseif e.door ~= nil and l.target ~= nil then
         e.cands, e.base, e.nx, e.ny = l.cands, l.base, l.nx, l.ny
         e.target, e.path, e.way, e.was_open, e.ahead = l.target, l.path, l.way, l.was_open, true
@@ -1761,6 +1962,7 @@ function M.tick(dt: number)
     local player = H.player_ped()
     local here = if player ~= nil then position(player) else nil
     watch_tick(dt)
+    bands_tick(dt)
     Scen.tick()
     danger_t += dt
     local look = danger_t >= M.DANGER_EVERY
@@ -1788,13 +1990,13 @@ function M.tick(dt: number)
             continue
         end
         shop_look(e, dt)
-        if e.leave_at ~= nil and U.clock >= (e.leave_at :: number) and U.speed(e.cab :: string) < STANDS then
-            e.leave_at = nil
+        if e.leave_at ~= nil and e.out_at == nil and U.clock >= (e.leave_at :: number) and U.speed(e.cab :: string) < STANDS then
+            e.leave_at, e.told_at = nil, U.clock
             call("TASK::TASK_LEAVE_VEHICLE", "h,h,i32,u64,u64,u64,i32->", e.ped, e.cab :: string, 0, 0, 0, 0, 0)
         end
         -- out = no longer in the car at all (a task given during the exit animation would cut it off)
         local inside = false
-        if e.cab ~= nil and exists(e.cab) then
+        if e.out_at == nil and e.cab ~= nil and exists(e.cab) then
             local oki, s = call("PED::IS_PED_IN_VEHICLE", "h,h,b,b,b->b", e.ped, e.cab :: string, false, false, false)
             inside = oki and s == true
         end
@@ -1840,7 +2042,7 @@ function M.tick(dt: number)
                 table.remove(leaving, i)
                 continue
             end
-            local dp = position(e.ped)
+            local dp = if e.danger == nil then position(e.ped) else nil
             local why: string?, known = nil, false
             for _, a in asked do
                 if e.order ~= nil and dp ~= nil and distance(a.p, dp :: Point) < 10 then
@@ -1852,9 +2054,11 @@ function M.tick(dt: number)
                 table.insert(asked, { p = dp :: Point, why = why })
             end
             if why ~= nil then
-                log(string.format("danger near the fare (%s, %s after %.0f s): let go, reacts as any passer-by", why,
-                    e.phase, e.t))
-                M.flee(e.ped)
+                local how = string.format("danger near the fare (%s, %s after %.0f s)", why, e.phase, e.t)
+                if not off_in_danger(e, how) then
+                    log(how .. ": let go, reacts as any passer-by")
+                    M.flee(e.ped)
+                end
                 continue
             end
         end
@@ -1878,8 +2082,12 @@ function M.tick(dt: number)
         if hold ~= nil and e.phase ~= "confront" then
             e.hidden = if off_screen(e, fp) and far_off(here, fp) then e.hidden + dt else 0
             if not seen or e.hidden >= HIDDEN_SECONDS then
-                log(string.format("one of several gone after %.0f s, the player is gone (%s)", e.t, e.phase))
-                gone_in(e)
+                if e.phase == "spot" then
+                    left_there(e)
+                else
+                    log(string.format("one of several gone after %.0f s, the player is gone (%s)", e.t, e.phase))
+                    gone_in(e)
+                end
                 table.remove(leaving, i)
                 continue
             end
@@ -1895,10 +2103,14 @@ function M.tick(dt: number)
             continue
         end
         if e.phase == "with" then
-            e.queue_t = (e.queue_t or 0) + dt
-            if (e.queue_t :: number) > 0.4 and M.unwait(e.ped) then
-                wander(e)
+            e.hidden = if off_screen(e, fp) and far_off(here, fp) then e.hidden + dt else 0
+            if not seen or e.hidden >= HIDDEN_SECONDS then
+                log(string.format("one of several gone after %.0f s, the player is gone (%s)", e.t, e.phase))
+                gone_in(e)
+                table.remove(leaving, i)
+                continue
             end
+            with_tick(e, dt)
             continue
         end
         if e.phase == "queue" then
@@ -1958,8 +2170,7 @@ function M.tick(dt: number)
             end
             if e.phase == "yard_walk" then
                 e.ask_t += dt
-                local with_lead = g.beside == true and (e.order or 0) > 0
-                if g.spot ~= nil and fp ~= nil and e.ask_t >= SPOT_POLL and distance(fp :: Point, g.p) <= SPOT_LOOK and not with_lead then
+                if g.spot ~= nil and fp ~= nil and e.ask_t >= SPOT_POLL and distance(fp :: Point, g.p) <= SPOT_LOOK then
                     e.ask_t = 0
                     if spot_taken(e, fp :: Point) then
                         continue
@@ -1970,7 +2181,7 @@ function M.tick(dt: number)
                     local short = if fp ~= nil then distance(fp :: Point, g.p) else -1
                     if g.spot ~= nil then
                         log(string.format("walk to the spot: %s, %.1f m from it", state, short))
-                        if fp ~= nil and not with_lead and spot_taken(e, fp :: Point) then
+                        if fp ~= nil and spot_taken(e, fp :: Point) then
                             continue
                         end
                         at_spot(e, g.spot :: Drops.Spot)
@@ -2074,13 +2285,12 @@ function M.tick(dt: number)
             continue
         end
         local far = here ~= nil and fp ~= nil and distance(here, fp) > CALM_DISTANCE
-        local followed = false
-        for _, o in if e.lead == e.ped then leaving else {} do
-            followed = followed or (o.lead == e.ped and o.hold ~= nil)
-        end
-        if (far or e.t > CALM_SECONDS) and not followed then
+        e.danger = if e.danger ~= nil and e.phase == "wander" then e.danger + dt else e.danger
+        if far or e.t > CALM_SECONDS or (e.danger or 0) >= RELEASE_AFTER then
             local okc, fighting = call("PED::IS_PED_IN_COMBAT", "h,h->b", e.ped, player or e.ped)
-            log(string.format("fare let go after %.0f s (in combat with the player: %s)", e.t, tostring(okc and fighting)))
+            local first = if e.lead ~= nil and e.lead ~= e.ped and exists(e.lead :: string) then position(e.lead :: string) else nil
+            log(string.format("fare let go after %.0f s (in combat with the player: %s)%s", e.t, tostring(okc and fighting),
+                if first ~= nil and fp ~= nil then string.format(", %.1f m from the first of them", distance(first :: Point, fp :: Point)) else ""))
             let_go(e.ped)
             table.remove(leaving, i)
         end
@@ -2103,6 +2313,10 @@ function M.let_all_go()
     end
     leaving = {}
     watched = {}
+    for _, b in bands do
+        disband(b)
+    end
+    bands = {}
     Clear.release_all()
     Scen.release()
 end

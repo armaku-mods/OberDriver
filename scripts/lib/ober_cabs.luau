@@ -23,7 +23,6 @@ end
 
 -- The game numbers a car's real seats and its places on boot, bonnet and sides in one row, and a car can have seats
 -- switched off with their bones still there. So nothing is counted or looked up here: the game is asked at the car.
--- Bone names as the game hashes them: seat_pside_f, door_pside_f, seat_dside_r, seat_pside_r, door_dside_r, door_pside_r.
 local SEAT_FRONT, DOOR_FRONT = 0xA5E7C55C, 0x98303B0F
 local SEAT_REAR_L, SEAT_REAR_R = 0x0DB45630, 0x8C981385
 local DOOR_REAR = { left = 0xE179BCEE, right = 0x41628D75 } :: { [string]: number }
@@ -32,6 +31,7 @@ local REAR_SEATS = { [0xA3F915B9] = { 6, 5 } } :: { [number]: { number } }
 -- A way in this far off the cab's middle line is at a side door; one past an end of the cab is at a door there.
 local AT_SIDE, PAST_END = 0.5, 0.2
 M.LAST_SEAT = 6
+M.BY_SIDE = { left = 512, right = 1024 } :: { [string]: number }
 
 local function has_bone(veh: string, tag: number): boolean
     local ok, i = call("ENTITY::GET_ENTITY_BONE_INDEX_BY_NAME", "h,u32->i32", veh, tag)
@@ -152,7 +152,7 @@ function M.rear_seat(veh: string, side: string): number?
     return nil
 end
 
-local function is_free(veh: string, seat: number): boolean
+function M.is_free(veh: string, seat: number): boolean
     local ok, free = call("VEHICLE::IS_VEHICLE_SEAT_FREE", "h,i32->b", veh, seat)
     return ok and free == true
 end
@@ -161,7 +161,7 @@ end
 function M.free_seats(veh: string, side: string?): { number }
     local near, far, front = {}, {}, {}
     for _, s in known(veh).seats do
-        if is_free(veh, s.seat) then
+        if M.is_free(veh, s.seat) then
             table.insert(if s.seat == 0 then front elseif s.side == side then near else far, s.seat)
         end
     end
@@ -213,26 +213,29 @@ function M.describe(veh: string): (string, string)
         string.format("%s; a fare's seats: %s", known(veh).words, if #list > 0 then table.concat(list, ", ") else "none")
 end
 
-function M.refused(veh: string): string?
+local function road(veh: string): boolean
     local okm, model = call("ENTITY::GET_ENTITY_MODEL", "h->u64", veh)
     local okc, class = call("VEHICLE::GET_VEHICLE_CLASS", "h->i32", veh)
-    local okl, law = call("VEHICLE::_IS_LAW_ENFORCEMENT_VEHICLE", "h->b", veh)
-    -- A police car is an ordinary model in a police variant: its class is the base model's.
-    if okl and law == true then
-        return "vehicle"
-    end
     if okc and type(class) == "number" and M.BLOCKED_CLASSES[class] ~= nil then
-        return "vehicle"
+        return false
     end
     if okm then
         for _, name in NOT_ROAD do
             local ok, yes = call(name, "u64->b", model)
             if ok and yes == true then
-                return "vehicle"
+                return false
             end
         end
     end
-    return if #M.free_seats(veh, nil) > 0 then nil else "seat"
+    return true
+end
+
+local asked: string?, serves, police = nil, false, false
+function M.takes(veh: string, team: boolean?): boolean
+    if veh ~= asked then
+        asked, serves, police = veh, road(veh), U.yes("VEHICLE::_IS_LAW_ENFORCEMENT_VEHICLE", "h->b", veh)
+    end
+    return serves and (team == true or not police) and not U.yes("ENTITY::IS_ENTITY_DEAD", "h->b", veh)
 end
 
 -- Versions up to 0.4.1 kept seats a fare had not got into in the storage.

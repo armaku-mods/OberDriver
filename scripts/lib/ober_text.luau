@@ -14,17 +14,18 @@ export type Label = { hash: number, en: string }
 
 M.GO_TO = { hash = 0x5450C31F, en = "Go to ~o~~1~~s~" } :: Label
 M.GO_TO_LOCATION = { hash = 0x2446B0AD, en = "Go to the ~o~location~s~" } :: Label
--- The way to a stop before the last of a ride with several; the game has no third.
+-- The way to a stop of a ride with several; the game has no third.
 M.TO_STOPS = { { hash = 0xF6E5239D, en = "Go to ~o~location one~s~" }, { hash = 0x2FD9A0A7, en = "Go to ~o~location two~s~" } } :: { Label }
 M.STOP_VEHICLE = { hash = 0x8429311E, en = "Stop the vehicle" } :: Label
 M.GET_BACK_IN = { hash = 0x944AD1B2, en = "Get back in the ~o~vehicle~s~" } :: Label
+M.GET_IN = { hash = 0x4DBE8471, en = "Get in a vehicle" } :: Label
 M.DRIVER_SEAT = { hash = 0x2137B4D3, en = "Get in the driver seat" } :: Label
 M.UNAVAILABLE_NOW = { hash = 0x2D036D5F, en = "Currently unavailable" } :: Label
-M.UNAVAILABLE = { hash = 0x33532569, en = "Unavailable" } :: Label
 M.NO_SEATS = { hash = 0x1B941C41, en = "Find a vehicle with enough seats" } :: Label
 M.TRIP_COMPLETE = { hash = 0xA9A28838, en = "Trip complete" } :: Label
 M.TRIP_CANCELED = { hash = 0xAADCC404, en = "Trip canceled" } :: Label
 M.AVAILABLE = { hash = 0x288B5BB3, en = "Available" } :: Label
+M.FAILED = { hash = 0x8E5FACA9, en = "Failed" } :: Label
 M.SIGNED_OUT = { hash = 0xF63E6AFE, en = "Signed Out" } :: Label
 M.STATUS = { hash = 0x58BD1579, en = "Status" } :: Label
 M.START = { hash = 0xE5DE51EA, en = "Start" } :: Label
@@ -46,6 +47,8 @@ M.SEARCH = { hash = 0x4C6800C2, en = "SEARCH" } :: Label
 M.CUSTOMER = { hash = 0x5BBBAF27, en = "Customer" } :: Label
 M.TIME = { hash = 0x52A8621D, en = "Time: ~1~" } :: Label
 M.TOO_LATE = { hash = 0x696A7B00, en = "Too late" } :: Label
+M.LOSE_COPS = { hash = 0x086B47C2, en = "Lose the cops" } :: Label
+M.COPS_SENT = { hash = 0xA25C5A9F, en = "Cops Responding" } :: Label
 
 local KINDS = { [0x61D03EFE] = 0x48B01986 } :: { [number]: number }
 
@@ -71,6 +74,77 @@ end
 
 function M.get(l: Label): string
     return M.words_of(l.hash) or l.en
+end
+
+local VEHICLE = { M.GET_BACK_IN, { hash = 0x23F097B2, en = "Acquire the ~o~vehicle~s~" }, { hash = 0x38F40C80, en = "Get back in the ~o~car~s~" } } :: { Label }
+local POLICE = { { hash = 0x47C7132C, en = "Cops" }, { hash = 0x6D7920F8, en = "Police" } } :: { Label }
+
+local function stands(words: string, noun: string): (number?, number?)
+    for _, n in { noun, (string.gsub(noun, "%.$", "")), string.lower(string.sub(noun, 1, 1)) .. string.sub(noun, 2) } do
+        local from, to = string.find(words, n, 1, true)
+        if from ~= nil then
+            return from, to
+        end
+    end
+    return nil, nil
+end
+
+local LETTER, IN_WORD, WIDE = "[%a\194-\244][\128-\191]*", "[%w\128-\255]", "[\227-\237][\128-\191][\128-\191]"
+local function begins(words: string, noun: string): (number?, number?)
+    local five, wide = string.match(noun, "^" .. string.rep(LETTER, 5)), string.match(noun, "^" .. WIDE)
+    local from, to = nil, nil
+    if five ~= nil then
+        from, to = string.find(string.lower(words), "%f" .. IN_WORD .. string.lower(five) .. IN_WORD .. "*")
+    elseif wide ~= nil then
+        from, to = string.find(words, wide .. string.rep(WIDE, #noun // 3 - 1))
+    end
+    return from, to
+end
+
+local kept = {} :: { [number]: { words: string, marked: string } }
+local function accent(words: string, l: Label, nouns: { Label }): string
+    local k = kept[l.hash]
+    if k ~= nil and k.words == words then
+        return k.marked
+    end
+    local english, list = M.words_of(l.hash) == nil, {} :: { string }
+    for _, n in nouns do
+        local text = if english then n.en else M.words_of(n.hash) or ""
+        local noun = if nouns == POLICE then text else string.match(text, "~o~(.-)~s~") or ""
+        for _, w in { noun, string.match(noun, "%S+$") or "" } do
+            if w ~= "" then
+                table.insert(list, w)
+            end
+        end
+    end
+    for _, find in if nouns == POLICE then { stands, begins } else { stands } do
+        for _, noun in list do
+            local from, to = find(words, noun)
+            if from ~= nil and to ~= nil then
+                local marked = string.sub(words, 1, from - 1) .. "~o~" .. string.sub(words, from, to) .. "~s~" .. string.sub(words, to + 1)
+                kept[l.hash] = { words = words, marked = marked }
+                return marked
+            end
+        end
+    end
+    return words
+end
+
+function M.marked(l: Label): string
+    return accent(M.get(l), l, if l == M.LOSE_COPS then POLICE else VEHICLE)
+end
+
+function M.cops_sent(): string
+    local words = string.gsub(M.get(M.COPS_SENT), "^~[%w_]+~", "")
+    while string.sub(words, 1, 1) == " " or string.sub(words, 1, 2) == "\u{A0}" do
+        words = string.sub(words, if string.sub(words, 1, 1) == " " then 2 else 3)
+    end
+    words = if words == "Cops Responding" then "Cops responding" else words
+    return accent(words, M.COPS_SENT, POLICE)
+end
+
+function M.ride_failed(): string
+    return string.format("%s: ~o~%s~s~", M.get(M.SIGNED_OUT), M.get(M.FAILED))
 end
 
 -- The game's "Start" means an engine start in some languages; its "Begin" is right in all.
@@ -132,10 +206,21 @@ function M.money(n: number): string
     return (if n < 0 then "-" else "") .. s.before .. grouped .. s.after
 end
 
+local TIP_10 = 0xCFA4F710
+local function tip_word(): string
+    local word = M.get(M.TIP)
+    if word == "TIP" or word == "팁" then
+        return word
+    end
+    local words = M.words_of(TIP_10)
+    local cut = if words ~= nil then string.match(string.gsub(words, "\xEF\xBC\x88", "("), "^(.-)%s*%(") else nil
+    return if cut ~= nil and cut ~= "" then cut else word
+end
+
 function M.income(fare: number, tip: number, cash: boolean?): string
     local amount = M.money(fare)
     if tip > 0 then
-        amount ..= string.format(" + %s %s", M.money(tip), M.get(M.TIP))
+        amount ..= string.format(" + %s %s", M.money(tip), tip_word())
     end
     local template = M.get(if cash then M.INCOME_CASH else M.INCOME)
     local at = string.find(template, "~1$~", 1, true)
@@ -186,7 +271,7 @@ end
 
 -- The game has no such words (its ride app looks for drivers), but both halves of them.
 function M.searching(): string
-    return string.format("%s: %s \u{2026}", capitalized(M.get(M.SEARCH)), M.get(M.CUSTOMER))
+    return string.format("%s: ~o~%s~s~ \u{2026}", capitalized(M.get(M.SEARCH)), M.get(M.CUSTOMER))
 end
 
 function M.area_label(p: Where): number
@@ -222,26 +307,66 @@ local function length(meters: number): string
     return string.format("%.1f km", meters / 1000)
 end
 
--- A ride offer on one line, the way it runs: "<pickup> 0.6 km → <destination> 3.4 km", the pickup in the mission pink
--- and the destination in purple, as their marks on the map (the game's own colour tokens). A point without words (a
--- label not loaded) goes by the game's word for it ("Pick-Up", "Destination"). `limit`: a rush ride, the game's clock
--- icon and the seconds it may take in front. `stops`: a ride with several stops, the game's group icon in front (`dest`
--- the last stop); how many people or stops is not told.
-function M.offer(pickup: Where, pickup_m: number?, dest: Where, ride_m: number, limit: number?, stops: boolean?): string
+local function behind(people: number, limit: number?): string
+    return string.format(" (~o~%d~s~%s)", people, if limit ~= nil then " · ~o~" .. M.clock(limit :: number) .. "~s~" else "")
+end
+
+function M.no_seats(people: number): string
+    return M.marked(M.NO_SEATS) .. behind(people)
+end
+
+-- A ride offer on one line, the way it runs, pickup and destination in the colours of their marks on the map. A point
+-- without words (a label not loaded) goes by the game's word for it.
+function M.offer(pickup: Where, pickup_m: number?, dest: Where, ride_m: number, people: number, limit: number?): string
     local from = "~o~" .. (name_of(pickup) or M.get(M.PICKUP_WORD)) .. "~s~"
     if pickup_m ~= nil then
         from ..= " " .. length(pickup_m :: number)
     end
-    local words = from .. " → ~COLOR_PURPLE~" .. (name_of(dest) or M.get(M.DESTINATION_WORD)) .. "~s~ " .. length(ride_m)
-    if stops then
-        return "~BLIP_AMBIENT_TOGETHER~ " .. words
-    end
-    return if limit ~= nil then "~BLIP_CLOCK~ " .. M.clock(limit :: number) .. "  " .. words else words
+    return (if limit ~= nil then "~BLIP_CLOCK~ " else "~BLIP_AMBIENT_TOGETHER~ ") .. from .. " → ~COLOR_PURPLE~"
+        .. (name_of(dest) or M.get(M.DESTINATION_WORD)) .. "~s~ " .. length(ride_m) .. behind(people, limit)
 end
 
--- "Go to location one", "two": the line on the way to that stop of a ride with several, not to its last.
-function M.to_stop(k: number): string
-    return M.get(M.TO_STOPS[math.clamp(k, 1, #M.TO_STOPS)])
+function M.offer_getaway(pickup: Where, pickup_m: number, people: number): string
+    return string.format("~BLIP_AMBIENT_CASH~ ~o~%s~s~ %s", name_of(pickup) or M.get(M.PICKUP_WORD), length(pickup_m)) .. behind(people)
+end
+
+local HIDEOUT, CHASE_TEXTS, LOAD_LIMIT = 0x2ABBDC40, 0x4E808B50, 5
+local hideout: string? = nil
+local asked_at: number? = nil
+
+function M.hideout(): string?
+    return hideout
+end
+
+function M.ask_hideout()
+    hideout = M.words_of(HIDEOUT)
+    if hideout ~= nil or asked_at ~= nil or not native_ok then
+        return
+    end
+    local ok, there = call("HUD::TEXT_BLOCK_IS_LOADED", "u32->b", CHASE_TEXTS)
+    if ok and not there then
+        asked_at = U.clock
+        call("HUD::TEXT_BLOCK_REQUEST", "u32->b", CHASE_TEXTS)
+    end
+end
+
+function M.give_back()
+    if asked_at ~= nil then
+        asked_at = nil
+        call("HUD::TEXT_BLOCK_DELETE", "u32->", CHASE_TEXTS)
+    end
+end
+
+function M.tick()
+    if asked_at == nil then
+        return
+    end
+    hideout = M.words_of(HIDEOUT)
+    local t = U.clock - (asked_at :: number)
+    if hideout ~= nil or t > LOAD_LIMIT then
+        log(string.format("the words for the house: %s, after %.1f s", hideout or "not to be had", t))
+        M.give_back()
+    end
 end
 
 -- Seconds as "4:05".
@@ -292,10 +417,10 @@ local function joined(name: string, area: string): string
     return name .. (joint :: string) .. area
 end
 
-function M.ride_to(p: Where, here: Point?): string
+function M.ride_to(p: Where, here: Point?, stop: number?): string
     local short = if (p.label or 0) ~= 0 then M.words_of(p.label :: number) else nil
     if short == nil then
-        return M.go_to(p, here)
+        return M.go_to(p, here, stop)
     end
     local name = short :: string
     local area = p.area or Drops.area_at(p)
@@ -318,7 +443,7 @@ function M.ride_to(p: Where, here: Point?): string
     return M.fill(M.GO_TO, name)
 end
 
-function M.go_to(p: Where, here: Point?): string
+function M.go_to(p: Where, here: Point?, stop: number?): string
     local name = place_name(p)
     if name ~= nil then
         return M.fill(M.GO_TO, name)
@@ -331,7 +456,7 @@ function M.go_to(p: Where, here: Point?): string
             return M.fill(M.GO_TO, words)
         end
     end
-    return M.get(M.GO_TO_LOCATION)
+    return M.get(if stop ~= nil then M.TO_STOPS[stop] or M.GO_TO_LOCATION else M.GO_TO_LOCATION)
 end
 
 return M

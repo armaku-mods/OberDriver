@@ -16,10 +16,10 @@ local M = {}
 local SECONDS, RESUME_MIN = 4, 2
 
 type Point = { x: number, y: number, z: number }
-type Choice = { words: string, pickup: Point, dest: Point, up: boolean, t: number, held: boolean, waits: string? }
+type Choice = { words: string, pickup: Point, dest: Point?, up: boolean, t: number, held: boolean, waits: string? }
 local now: Choice? = nil
 
-function M.start(words: string, pickup: Point, dest: Point)
+function M.start(words: string, pickup: Point, dest: Point?)
     now = { words = words, pickup = pickup, dest = dest, up = false, t = 0, held = false }
 end
 

@@ -3,20 +3,16 @@
 -- VISE's budget.
 
 export type Point = { x: number, y: number, z: number }
+export type Door = { x: number, y: number, z: number, outside: Point? }
 export type Spot = { x: number, y: number, z: number, heading: number, scenario: number }
-export type Yard = { back: Point, spots: { Spot }, hand: boolean }
--- `mailbox`: a house whose map data has only its mailbox, given as `door`. `pickup_only`: no door to go in by near
--- enough (a mailbox house with no house found behind it, a place known by its centre, a door farther than a fare
--- walks): never a destination. `yard`: a house without a door; its fare goes to a spot on the lot or behind it.
--- `gate`: a stop on a lane, lot or service road has the point of a public road the route planner starts or ends at
--- (simulated routes find nothing over those roads; the GPS route does), `gate_m` the metres a cab drives between the two.
--- `traffic` at the stop: 0 car park or lane, 1 street, 2 main road. `no_way_in`: floor behind the door that the nav mesh does not
--- join to the ground in front (the game's walk finds no route through): the fare does something outside. `rush`: a
--- place someone can be in a hurry to get to, by its kind (0 none): only these are destinations of a rush ride.
--- `hangs`: a place where people who come together stand about first (a bar, a park, a beach).
+export type Yard = { back: Point, spots: { Spot }, hand: boolean, at: Point?, lots: { { number } }? }
+export type Place = { x: number, y: number, z: number, heading: number, kind: number }
+export type Lot = { Place }
+export type Inside = { places: { Point }, door: Point, way: Point }
 export type Drop = { home: boolean, mailbox: boolean, pickup_only: boolean, x: number, y: number, z: number,
-    heading: number, door: Point, name: string, area: number, label: number, yard: Yard?, gate: Point?, gate_m: number,
-    wait: Point?, long: number, traffic: number, no_way_in: boolean, rush: number, hangs: boolean }
+    heading: number, door: Door, name: string, area: number, label: number, yard: Yard?, gate: Point?, gate_m: number,
+    wait: Point?, long: number, traffic: number, no_way_in: boolean, rush: number, hangs: boolean, inside: Inside?,
+    hideouts: { [string]: boolean }? }
 
 local data = require("ober_drops_all") :: { count: number, homes: number, areas: { number },
     cells: { { [number]: { { any } } } } }
@@ -29,14 +25,24 @@ M.homes = data.homes
 
 vise.log(string.format("ober: %d drop points (%d houses, %d places)", M.count, M.homes, M.count - M.homes))
 
--- Kinds: 0 place, 1 house, 2 house with only a mailbox, 3 place and 4 house without a door near enough, 5 house
--- without a door (spots on its lot, a point behind it). Fields after the area: name label (0 for a house), gate,
--- back, spots, 1 when the back point was set by hand, where a fare waits at a pickup, the label of the game's longer
--- name for the place, the stop's traffic + 1 (left out for a street), 1 for no way in by the door, the kind of place a
--- rush ride goes to (1 hospital or doctor, 2 police or fire station, 3 office, 4 station, terminal, ferry or airfield,
--- 5 bar, 6 theatre, stadium or casino, 7 church, 8 hotel, 9 bank), 1 where a group stands about first. Open grounds (the mud club) are of kind 5 with a name.
 local function is_home(kind: number): boolean
     return kind == 1 or kind == 2 or kind == 4 or kind == 5
+end
+
+function M.lots(yard: Yard, n: number): { Lot }
+    local out: { Lot }, lot: Lot = {}, {}
+    local at, q = yard.at, if yard.lots ~= nil then yard.lots[n - 1] else nil
+    if at == nil or q == nil then
+        return out
+    end
+    for i = 1, #q, 5 do
+        if #out == 0 or #lot == n then
+            lot = {}
+            table.insert(out, lot)
+        end
+        table.insert(lot, { x = at.x + q[i] / 10, y = at.y + q[i + 1] / 10, z = at.z + q[i + 2] / 10, heading = q[i + 3], kind = q[i + 4] })
+    end
+    return out
 end
 
 local function yard_of(r: { any }): Yard?
@@ -48,7 +54,45 @@ local function yard_of(r: { any }): Yard?
     for _, s in r[13] :: { { number } } do
         table.insert(spots, { x = s[1] / 10, y = s[2] / 10, z = s[3] / 10, heading = s[4], scenario = s[5] })
     end
-    return { back = { x = b[1] / 10, y = b[2] / 10, z = b[3] / 10 }, spots = spots, hand = r[14] == 1 }
+    return { back = { x = b[1] / 10, y = b[2] / 10, z = b[3] / 10 }, spots = spots, hand = r[14] == 1,
+        at = { x = r[2] / 10, y = r[3] / 10, z = r[4] / 10 }, lots = if type(r[22]) == "table" then r[22] else nil }
+end
+
+local function door_of(r: { any }): Door
+    local x, y, z, way = r[6] / 10, r[7] / 10, r[8] / 10, r[21] or 0
+    if way == 0 then
+        return { x = x, y = y, z = z }
+    end
+    local h = math.rad(way)
+    return { x = x, y = y, z = z, outside = { x = x - math.sin(h), y = y + math.cos(h), z = z } }
+end
+
+local function inside_of(r: { any }): Inside?
+    local q = r[24]
+    if type(q) ~= "table" then
+        return nil
+    end
+    local function at(i: number): Point
+        return { x = (r[2] + q[i]) / 10, y = (r[3] + q[i + 1]) / 10, z = (r[4] + q[i + 2]) / 10 }
+    end
+    local h = math.rad(q[10])
+    return { places = { at(1), at(4) }, door = at(7), way = { x = -math.sin(h), y = math.cos(h), z = 0 } }
+end
+
+function M.key(r: { any }): string
+    return string.format("%d,%d", r[2], r[3])
+end
+
+local function hideouts_of(r: { any }): { [string]: boolean }?
+    local q = r[25]
+    if type(q) ~= "table" then
+        return nil
+    end
+    local out: { [string]: boolean } = {}
+    for i = 1, #q, 2 do
+        out[string.format("%d,%d", q[i], q[i + 1])] = true
+    end
+    return out
 end
 
 local function drop_of(r: { any }): Drop
@@ -61,7 +105,7 @@ local function drop_of(r: { any }): Drop
         y = r[3] / 10,
         z = r[4] / 10,
         heading = r[5],
-        door = { x = r[6] / 10, y = r[7] / 10, z = r[8] / 10 },
+        door = door_of(r),
         area = r[9] or 0,
         name = if home then "house" else string.format("place %08X", r[10] or 0),
         label = r[10] or 0,
@@ -74,6 +118,8 @@ local function drop_of(r: { any }): Drop
         no_way_in = r[18] == 1,
         rush = r[19] or 0,
         hangs = r[20] == 1,
+        inside = inside_of(r),
+        hideouts = hideouts_of(r),
     }
 end
 
@@ -110,6 +156,14 @@ export type Only = ({ any }) -> boolean
 -- A place where people who come together stand about.
 function M.hangs(row: { any }): boolean
     return row[20] == 1
+end
+
+function M.hideout(row: { any }): boolean
+    return row[23] == 1
+end
+
+function M.robbed(row: { any }): boolean
+    return row[23] == 2
 end
 
 -- A house whose own door one can go in by.

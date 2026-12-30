@@ -81,11 +81,6 @@ local function to_footprint(a: Point, b: Point, q: { Point }): number
     return most
 end
 
-local function flag(name: string, ent: string): string
-    local ok, v = call(name, "h->b", ent)
-    return if not ok then "?" elseif v == true then "y" else "n"
-end
-
 local function box_of(ent: string, points: { Point }): Box?
     local oko, obj = call("ENTITY::IS_ENTITY_AN_OBJECT", "h->b", ent)
     if not (oko and obj) then
@@ -171,8 +166,7 @@ local function box_of(ent: string, points: { Point }): Box?
             h = h,
         })
     end
-    return { pieces = pieces, what = string.format("%s %.1fx%.1fx%.1f physics %s collision off %s", tostring(model), w, l,
-        h, flag("ENTITY::DOES_ENTITY_HAVE_PHYSICS", ent), flag("ENTITY::GET_ENTITY_COLLISION_DISABLED", ent)) }
+    return { pieces = pieces, what = string.format("%s %.1fx%.1fx%.1f", tostring(model), w, l, h) }
 end
 
 -- No action ever starts where a loose object stands. Up to TALL: one stands under a parasol, not in it.

@@ -6,29 +6,29 @@ local call, log, exists = U.call, U.log, U.exists
 
 local M = {}
 
-M.FARE_GREET = 0x9C023ECA -- generic_greet
-M.FARE_BYE = 0x9AE2B3FC -- goodbye_response
-M.FARE_HAILS = { 0xA5AE8870, 0x9CC6B259, 0x9C023ECA }
-M.FARE_CANCELLED = { 0x26EE6CFC, 0xD24FF087 } -- angry muttering; else a curse (not every voice has it)
-M.FARE_FURIOUS = { 0x6EA1C6E4 } -- go_to_hell
-M.FARE_FURIOUS_TOO = { 0x42EE62FA, 0x6EA1C6E4 } -- fuck_you_back
-M.DRIVER_GREETS = { 0x891C6839, 0x9123729A } -- greet_response, greet_friendly
-M.DRIVER_THANKS = 0x697B520F -- thanks_friendly
-M.DRIVER_THANKS_MEH = 0x3844C3A7 -- a grudging thanks
-M.DRIVER_THANKS_BIG = 0x6BAB3DDF -- a warm thanks
-M.DRIVER_THANKS_TOO = 0x5D3AF41E -- thanks_compliment
+M.FARE_GREET = 0x9C023ECA
+M.FARE_BYE = 0x9AE2B3FC
+M.FARE_HAILS = { 0x9CC6B259, 0x9C023ECA }
+M.FARE_CANCELLED = { 0x26EE6CFC, 0xD24FF087 }
+M.FARE_FURIOUS = { 0x6EA1C6E4 }
+M.FARE_FURIOUS_TOO = { 0x42EE62FA, 0x6EA1C6E4 }
+M.DRIVER_GREETS = { 0x891C6839, 0x9123729A }
+M.DRIVER_THANKS = 0x697B520F
+M.DRIVER_THANKS_MEH = 0x3844C3A7
+M.DRIVER_THANKS_BIG = 0x6BAB3DDF
+M.DRIVER_THANKS_TOO = 0x5D3AF41E
 M.DRIVER_BYE_MAN = 0x1EDC3A76
 M.DRIVER_BYE_WOMAN = 0x7EED55F4
-M.DRIVER_BYE_ANY = 0x18628258 -- greet_friendly_farewell
-M.DRIVER_BACK = 0x9AA401BA -- "you good?"
-M.DRIVER_CANCELLED = 0xD8A99553 -- "oh man", "that sucks"
+M.DRIVER_BYE_ANY = 0x18628258
+M.DRIVER_BACK = 0x9AA401BA
+M.DRIVER_CANCELLED = 0xD8A99553
 -- Requests the game answers by its own speech rules. It keeps what the fare said to the player, but not what a script
 -- had the player say: the fare's side is asked for, never left to the rules.
-M.FARE_ASKS = 0x0E4F9AFF -- whats_up
-M.DRIVER_ANSWERS = 0xE5698E4E -- greet_second
-M.FARE_AGREES = 0x9ABD92CE -- greet_response_second
+M.FARE_ASKS = 0x0E4F9AFF
+M.DRIVER_ANSWERS = 0xE5698E4E
+M.FARE_AGREES = 0x9ABD92CE
 
-local PARAMS = 0xA7D938A5 -- the struct's default (SPEECH_PARAMS_BEAT)
+local PARAMS = 0xA7D938A5
 
 local HELD_MAX = 20
 
@@ -217,6 +217,24 @@ end
 function M.clear()
     table.clear(queue)
     talk = nil
+end
+
+function M.drop(ped: string)
+    for i = #queue, 1, -1 do
+        if queue[i].ped == ped or queue[i].to == ped then
+            table.remove(queue, i)
+        end
+    end
+    if talk == nil then
+        return
+    end
+    for _, turn in (talk :: Talk).turns do
+        if turn.ped == ped or turn.to == ped then
+            log(string.format("talk %s: over at line %d, one of the two is let go", (talk :: Talk).name, (talk :: Talk).at))
+            talk = nil
+            return
+        end
+    end
 end
 
 function M.busy(): boolean

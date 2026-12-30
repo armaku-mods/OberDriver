@@ -10,42 +10,33 @@ local M = {}
 type Point = { x: number, y: number, z: number }
 type Request = { ped: string, scenario: number, id: number, at: number, loaded: number? }
 -- Actions of one posture fit the same spot. `idle`: types that only stand or lean, drawn away from, never drawn.
-type Posture = { does: { number }, idle: { number } }
+type Posture = { does: { number }, names: { string }, idle: { number } }
 local POSTURES: { Posture } = {
-    -- stand: smoke, cellphone, drink, drink_cellphone, eat_handheldfood
-    { does = { 0x53C5566F, 0xA98783F1, 0x68AA60CB, 0xF65E45FB, 0xA399EA23 }, idle = { 0xC6315488, 0x219B88D6 } },
-    -- lean_wall_back: smoke, cellphone, smoke_cellphone, drink, eat_handheldfood
-    { does = { 0x4226A092, 0x289A69E5, 0xB0941CD8, 0xBB02456C, 0xA0BAD646 }, idle = { 0xC5B2C76A, 0xBCCE7A16 } },
-    -- lean_wall_onleft: smoke, cellphone, drink
-    { does = { 0xE7ECB39A, 0x7187F3F7, 0x1DC1B33D }, idle = { 0x8B90CC21 } },
-    -- lean_wall_onright: smoke, cellphone, drink
-    { does = { 0xC5B83646, 0x48E3E85C, 0x23D33338 }, idle = { 0xCFCF7AA5 } },
-    -- lean_railing_front: smoke, cellphone, drink, cellphone_camera
-    { does = { 0x2DBAD9FC, 0xF3343A59, 0xA1397A50, 0x7CCD8C4E }, idle = { 0xE947F606 } },
-    -- lean_railing_onback: smoke, drink
-    { does = { 0x215F6001, 0xC18DCFB7 }, idle = { 0xDA9A5D5D } },
-    -- lean_railing_onleft: smoke, cellphone, drink
-    { does = { 0x8AA25F61, 0x84C72295, 0xA27F81B8 }, idle = { 0x9543A08E } },
-    -- lean_railing_onright: smoke, cellphone, drink
-    { does = { 0x205E9E41, 0x5E34CE62, 0x128F2064 }, idle = { 0xA45F2C99 } },
-    -- sit_steps: smoke, cellphone, drink, read
-    { does = { 0xAB1DF317, 0x878CF877, 0x73596214, 0xDEFE3FE2 }, idle = { 0xC0364B35 } },
-    -- sit_curb: smoke, cellphone, drink, eat_handheldfood
-    { does = { 0xD7D5DC84, 0xA2141127, 0x43D7AD1C, 0xA0D0E293 }, idle = { 0x780C425A } },
-    -- sit_ground: smoke, cellphone, drink, eat_handheldfood
-    { does = { 0x5ECF315D, 0x0567F8BF, 0xCC094284, 0xADC6AB66 }, idle = { 0x74A70E3A } },
-    -- sit_ground_backonwall: smoke, cellphone, drink
-    { does = { 0xB5C3659E, 0x302E67D2, 0x76E04655 }, idle = {} },
+    { does = { 0x53C5566F, 0xA98783F1, 0x68AA60CB, 0xF65E45FB, 0xA399EA23 }, names = { "smoke", "phone", "drink", "", "eat" }, idle = { 0x240964F6, 0xC6315488, 0x219B88D6 } },
+    { does = { 0x4226A092, 0x289A69E5, 0xB0941CD8, 0xBB02456C, 0xA0BAD646 }, names = { "smoke", "phone", "", "drink", "eat" }, idle = { 0xC5B2C76A, 0xBCCE7A16 } },
+    { does = { 0xE7ECB39A, 0x7187F3F7, 0x1DC1B33D }, names = { "smoke", "phone", "drink" }, idle = { 0x8B90CC21 } },
+    { does = { 0xC5B83646, 0x48E3E85C, 0x23D33338 }, names = { "smoke", "phone", "drink" }, idle = { 0xCFCF7AA5 } },
+    { does = { 0x2DBAD9FC, 0xF3343A59, 0xA1397A50, 0x7CCD8C4E }, names = { "smoke", "phone", "drink", "" }, idle = { 0xE947F606 } },
+    { does = { 0x215F6001, 0xC18DCFB7 }, names = { "smoke", "drink" }, idle = { 0xDA9A5D5D } },
+    { does = { 0x8AA25F61, 0x84C72295, 0xA27F81B8 }, names = { "smoke", "phone", "drink" }, idle = { 0x9543A08E } },
+    { does = { 0x205E9E41, 0x5E34CE62, 0x128F2064 }, names = { "smoke", "phone", "drink" }, idle = { 0xA45F2C99 } },
+    { does = {}, names = {}, idle = { 0xA6E5EC27 } },
+    { does = {}, names = {}, idle = { 0xF9AB6F11 } },
+    { does = { 0xAB1DF317, 0x878CF877, 0x73596214, 0xDEFE3FE2 }, names = { "smoke", "phone", "drink", "read" }, idle = { 0xC0364B35 } },
+    { does = { 0xD7D5DC84, 0xA2141127, 0x43D7AD1C, 0xA0D0E293 }, names = { "smoke", "phone", "drink", "eat" }, idle = { 0x780C425A } },
+    { does = { 0x5ECF315D, 0x0567F8BF, 0xCC094284, 0xADC6AB66 }, names = { "smoke", "phone", "drink", "eat" }, idle = { 0x74A70E3A } },
+    { does = { 0xB5C3659E, 0x302E67D2, 0x76E04655 }, names = { "smoke", "phone", "drink" }, idle = {} },
 }
 
-M.PHONE = 0xA98783F1 -- stand_cellphone
+M.PHONE = 0xA98783F1
+local WAITS = 0xC6315488
 
 local requests: { Request } = {}
 local ALL_PARTS = 15
 local KEEP = 180
 
 -- Standing or leaning on their feet there: what is in the way is in the way (a chair is not).
-local ON_FOOT = 8 -- the first postures
+local ON_FOOT = 10 -- the first postures
 function M.on_foot(scenario: number): boolean
     for i, p in POSTURES do
         if table.find(p.does, scenario) ~= nil or table.find(p.idle, scenario) ~= nil then
@@ -53,6 +44,36 @@ function M.on_foot(scenario: number): boolean
         end
     end
     return false
+end
+
+function M.stands(kind: number): boolean
+    return kind <= ON_FOOT
+end
+
+export type Action = { does: number, name: string }
+function M.actions(kind: number): { Action }
+    local p = POSTURES[math.max(1, kind)]
+    local out: { Action } = {}
+    for i, h in p.does do
+        if p.names[i] ~= "" then
+            table.insert(out, { does = h, name = p.names[i] })
+        end
+    end
+    if p.idle[1] ~= nil then
+        table.insert(out, { does = p.idle[1], name = "nothing" })
+    end
+    return out
+end
+
+function M.waiting(): { Action }
+    local out: { Action } = {}
+    for _, a in M.actions(1) do
+        if a.name ~= "eat" then
+            table.insert(out, a)
+        end
+    end
+    table.insert(out, { does = WAITS, name = "waits" })
+    return out
 end
 
 function M.standing(not_this: number?): number
@@ -68,7 +89,7 @@ function M.like(scenario: number, not_this: number?): number
                     table.insert(list, h)
                 end
             end
-            return list[math.random(1, #list)]
+            return if #list > 0 then list[math.random(1, #list)] else scenario
         end
     end
     return scenario
@@ -157,14 +178,14 @@ function M.at(ped: string, scenario: number, s: Point, heading: number): boolean
 end
 
 -- The game's own people use the same points; anyone on their feet counts. A spot's point lies on the ground.
-local ROOM, LOOK, LEVEL = 1.0, 3, 2
-function M.taken(ped: string, s: Point, theirs: { string }?): boolean
+local ROOM, LOOK, LEVEL, WALKS = 1.0, 3, 2, 0.5
+function M.taken(ped: string, s: Point, theirs: { string }?, staying: boolean?): boolean
     for _, o in Peds.scan(s.x, s.y, s.z + 1, LOOK, Peds.PED_TYPE).handles do
         local p = if o ~= ped and (theirs == nil or table.find(theirs, o) == nil) then position(o) else nil
         if p ~= nil and distance(p :: Point, s) <= ROOM and math.abs((p :: Point).z - s.z - 1) <= LEVEL then
             local okv, visible = call("ENTITY::IS_ENTITY_VISIBLE", "h->b", o)
             local okc, seated = call("PED::IS_PED_IN_ANY_VEHICLE", "h,b,b,b->b", o, false, false, false)
-            if not (okv and visible == false) and not (okc and seated == true) then
+            if not (okv and visible == false) and not (okc and seated == true) and not (staying and U.speed(o) > WALKS) then
                 return true
             end
         end

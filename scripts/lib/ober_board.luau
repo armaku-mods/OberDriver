@@ -15,7 +15,7 @@ type Point = { x: number, y: number, z: number }
 type Leg = { f: number, r: number }
 type Way = { name: string, legs: { Leg }, length: number, shut: boolean }
 type Around = { cab: string, to: number, door: number, legs: { Leg }, at: number, t: number, limit: number, goal: Point, name: string,
-    tried: { [string]: boolean }, pace: number? }
+    tried: { [string]: boolean }, pace: number?, mark: Point, moved_at: number, hung: boolean? }
 
 local walks: { [string]: Around } = {}
 local LEG_DONE, LEG_SECONDS = 1.2, 4
@@ -29,13 +29,37 @@ local PAST_DOOR = 0.6
 -- Without the model's box: a saloon.
 local LENGTH, WIDTH = 2.4, 0.95
 local SHIFTED = 0.7
+local FARTHER, HANGS, STARTS = 0.3, 1.5, 0.5
+
+M.GETS_IN = 3.5
+local TOO_FAST = 0.75
+local fast_since: number? = nil
+function M.too_fast(v: number): boolean
+    if v < M.GETS_IN then
+        fast_since = nil
+        return false
+    end
+    fast_since = fast_since or U.clock
+    return U.clock - (fast_since :: number) >= TOO_FAST
+end
+
+function M.stands(cab: string): boolean
+    local ok, yes = call("VEHICLE::IS_VEHICLE_STOPPED", "h->b", cab)
+    return ok and yes == true
+end
 
 local ROLLS, STANDS = 1.0, 0.3
 local rolls = false
-function M.stop_line(wanted: boolean, v: number)
-    rolls = if rolls then v > STANDS else v >= ROLLS
+function M.stop_line(wanted: boolean, v: number, stands: boolean?)
+    if not rolls then
+        rolls = v >= ROLLS
+    elseif stands ~= nil then
+        rolls = not stands
+    else
+        rolls = v > STANDS
+    end
     if wanted and rolls then
-        Line.set("stop", Text.get(Text.STOP_VEHICLE))
+        Line.set("stop", Text.marked(Text.STOP_VEHICLE))
     else
         Line.off("stop")
     end
@@ -71,14 +95,15 @@ local function in_world(cab: string, leg: Leg, up: number?): Point?
     return Doors.offset(cab, leg.r, leg.f, up or 0)
 end
 
-function M.side_of(cab: string, fare: string): (string?, boolean)
+local BODY = 0.3
+function M.side_of(cab: string, fare: string): (string?, boolean, boolean)
     local p = position(fare)
     local at = if p ~= nil then seen_from(cab, p :: Point) else nil
     if at == nil then
-        return nil, false
+        return nil, false, false
     end
     local _, _, half = size(cab)
-    return if at.r < 0 then "left" else "right", math.abs(at.r) > half * 0.6
+    return if at.r < 0 then "left" else "right", math.abs(at.r) > half * 0.6, math.abs(at.r) > half + BODY
 end
 
 M.seen_from = seen_from
@@ -167,6 +192,7 @@ local function give_leg(fare: string, w: Around): boolean
         return false
     end
     w.goal, w.t, w.limit = goal :: Point, 0, LEG_SECONDS + distance(p :: Point, goal :: Point)
+    w.pace = Walk.pace(fare, w.pace)
     return Walk.straight(fare, goal :: Point, math.floor((w.limit + 2) * 1000), w.pace)
 end
 
@@ -189,9 +215,16 @@ local function set_out(fare: string, cab: string, to: number, door: number, trie
     end
     tried[w.name] = true
     local a: Around = { cab = cab, to = to, door = door, legs = w.legs, at = 1, t = 0, limit = 0, goal = p :: Point, name = w.name, tried = tried,
-        pace = pace }
+        pace = pace, mark = p :: Point, moved_at = U.clock + STARTS }
     walks[fare] = a
     return give_leg(fare, a)
+end
+
+function M.no_way_round(fare: string, cab: string, side: string, door: number): boolean
+    local p = position(fare)
+    local from = if p ~= nil then seen_from(cab, p :: Point) else nil
+    local w = if from ~= nil then ways(cab, from :: Leg, if side == "right" then 1 else -1, door, {})[1] else nil
+    return w == nil or w.shut
 end
 
 -- Starts the walk round the cab to its side `side`, to the door `door` metres ahead of its middle; false when no way round is free.
@@ -217,6 +250,9 @@ function M.tick(fare: string, dt: number): string
     if p == nil or goal == nil then
         return "walking"
     end
+    if distance(p :: Point, w.mark) > FARTHER then
+        w.mark, w.moved_at = p :: Point, U.clock
+    end
     if distance(p :: Point, goal :: Point) < (if (w.pace or 1) >= 2 and w.at < #w.legs then LEG_DONE_RUN else LEG_DONE) then
         w.at += 1
         if w.at > #w.legs then
@@ -225,6 +261,10 @@ function M.tick(fare: string, dt: number): string
             return "there"
         end
         give_leg(fare, w)
+    elseif not w.hung and U.clock - w.moved_at > HANGS then
+        w.hung = true
+        log(string.format("stands still on the way round the cab's %s, %.1f m short", w.name, distance(p :: Point, goal :: Point)))
+        set_out(fare, w.cab, w.to, w.door, w.tried, w.pace)
     elseif w.t > w.limit then
         log(string.format("caught at the cab's %s, %.1f m short", w.name, distance(p :: Point, goal :: Point)))
         walks[fare] = nil
@@ -236,6 +276,13 @@ function M.tick(fare: string, dt: number): string
         give_leg(fare, w)
     end
     return "walking"
+end
+
+function M.hurry(fare: string)
+    local w = walks[fare]
+    if w ~= nil then
+        give_leg(fare, w)
+    end
 end
 
 function M.forget(fare: string)

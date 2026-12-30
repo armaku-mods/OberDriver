@@ -7,7 +7,6 @@ local call, position, distance = U.call, U.position, U.distance
 
 local M = {}
 
--- prop_am_gaspump_*, the models the game's scripts give their action (by name hash).
 local MODELS = {
     ["6A61E4423A0A6A79"] = true, ["71B4F0705E39AEE7"] = true, ["9BE05F1D13C82519"] = true,
     ["AE20043B2591D6B2"] = true, ["8333F4B84AE5634E"] = true, ["F2556000A1AAB612"] = true,

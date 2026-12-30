@@ -47,6 +47,7 @@ function M.load()
     load("media/ober_glyphs.png", "ober_glyphs", Glyphs.width, Glyphs.height)
     load("media/ober_masks.png", "ober_masks", 512, 256)
     load("media/ober_ui.png", "ober_ui", 1024, 1024)
+    load("media/ober_names.png", "ober_names", 1024, 384)
 end
 
 function M.ready(): boolean
@@ -174,6 +175,15 @@ function M.drawing(name: string, x: number, y: number, w: number, h: number, c: 
     if p ~= nil then
         sprite(p, x, y, w, h, c, a or 1, b[1] / p.w, b[2] / p.h, (b[1] + b[3]) / p.w, (b[2] + b[4]) / p.h)
     end
+end
+
+function M.lettering(nx: number, ny: number, nw: number, x: number, y: number, c: Colour, a: number?): boolean
+    local p = pics.ober_names
+    if p == nil then
+        return false
+    end
+    sprite(p, x, y, nw * 0.875, 56, c, a or 1, nx / p.w, ny / p.h, (nx + nw) / p.w, (ny + 64) / p.h)
+    return true
 end
 
 -- Half a pixel in: the ramp runs from clear to solid.
@@ -304,7 +314,7 @@ function M.text(x: number, y: number, s: string, face: string, size: number, c: 
     local p = pics.ober_glyphs
     local scale = size / f.px
     local w = M.width(s, face, size)
-    local pen = if align == "right" then x - w elseif align == "center" then x - w / 2 else x
+    local pen = if align == "center" then x - w / 2 else x
     local aw, ah = Glyphs.width, Glyphs.height
     local last = 0
     for _, code in codes(s) do

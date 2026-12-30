@@ -14,6 +14,7 @@ local M = {}
 
 -- An item's use is ended at every look while it goes on: asked before the thing is back in the hand, nothing ends.
 local EVERY, DELETES = 0.25, 3
+local PHONE_ITEM = 0x84648FA4
 
 local looked_at, busy = -math.huge, false
 local since: number? = nil
@@ -44,6 +45,10 @@ function M.busy(): boolean
     end
     local ok, running = call("TASK::IS_PED_RUNNING_TASK_ITEM_INTERACTION", "h,b->b", me, false)
     busy = ok and running == true
+    if busy then
+        local oki, id = call("TASK::GET_ITEM_INTERACTION_ITEM_ID", "h,i32->u32", me, 1)
+        busy = not (oki and id == PHONE_ITEM)
+    end
     local thing = held(me)
     if busy then
         left, deletes = thing or left, 0

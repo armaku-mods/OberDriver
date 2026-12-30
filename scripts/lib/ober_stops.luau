@@ -4,7 +4,7 @@
 
 local Pick = require("ober_pick")
 local U = require("ober_util")
-local log, distance = U.log, Pick.distance
+local log, distance = U.log, U.distance
 
 local M = {}
 
@@ -14,11 +14,11 @@ type Place = Pick.Place
 -- that fell away since the offer.
 export type Stop = { place: Place, m: number, out: number, gone: { number } }
 -- `made`: the stops behind them, so the next one is `stops[made + 1]`. `best`, `misses`, `skip` belong to the planning.
-export type Chain = { people: number, want: number, pair_first: boolean, stops: { Stop }, made: number, pickup: Place?, best: { Stop },
+export type Chain = { people: number, want: number, pair_first: boolean, stops: { Stop }, made: number, best: { Stop },
     misses: number, skip: { [string]: boolean } }
 
--- One finished ride in this many is followed by one, drawn when no rush ride was.
-M.SHARE = 1 / 6
+-- This share of the finished rides is followed by one, drawn when no rush ride was.
+M.SHARE = 0
 function M.draws(rush_share: number): boolean
     return math.random() < M.SHARE / math.max(0.01, 1 - rush_share)
 end
@@ -38,7 +38,7 @@ local THREE = 0.6
 
 function M.new(people: number): Chain
     return { people = people, want = if people >= 3 and math.random() < THREE then 3 else 2, pair_first = math.random() < 0.5, stops = {}, made = 0,
-        pickup = nil, best = {}, misses = 0, skip = {} }
+        best = {}, misses = 0, skip = {} }
 end
 
 -- A house given up is so only as that stop of the ride: the first leading nowhere may well be the second.
@@ -59,7 +59,6 @@ end
 
 -- The search for the next stop: a house with a door, from the last one found or from the pickup.
 function M.search(c: Chain, pickup: Place): Pick.Choice
-    c.pickup = pickup
     local last = c.stops[#c.stops]
     local had: { Point } = { pickup }
     for _, s in c.stops do

@@ -6,22 +6,15 @@ local U = require("ober_util")
 
 export type Point = { x: number, y: number, z: number }
 export type Yard = Drops.Yard
-export type Place = { name: string, x: number, y: number, z: number, front: Point?, door: Point?, home: boolean?,
+export type Door = Drops.Door
+export type Place = { name: string, x: number, y: number, z: number, front: Door?, door: Door?, home: boolean?,
     area: number?, label: number?, yard: Drops.Yard?, gate: Point?, gate_m: number?, wait: Point?, long: number?,
-    traffic: number?, no_way_in: boolean?, rush: number?, hangs: boolean? }
+    traffic: number?, no_way_in: boolean?, rush: number?, hangs: boolean?, heading: number?, inside: Drops.Inside?,
+    hideouts: { [string]: boolean }? }
 
 local M = {}
 
-type Call = (string, string, ...any) -> (boolean, ...any)
-local call: Call = function(_name: string, _sig: string, ...: any): (boolean, ...any)
-    return false
-end
-local log: (string) -> () = function(_text: string) end
-
-function M.init(c: Call, l: (string) -> ())
-    call = c
-    log = l
-end
+local call, log, distance = U.call, U.log, U.distance
 
 -- 1 = any road; with 0 the search kept to main roads.
 local NODE_FLAGS = 1
@@ -34,12 +27,6 @@ local AWAY_FROM_PICKUP = 400
 local DROP_END_MAX = 50
 local DETOUR_MIN, DETOUR_MAX = 1.05, 1.6
 
-function M.distance(a: Point, b: Point): number
-    local dx, dy = a.x - b.x, a.y - b.y
-    return math.sqrt(dx * dx + dy * dy)
-end
-local distance = M.distance
-
 -- GET_CLOSEST_VEHICLE_NODE_WITH_HEADING searches 25 m only: most points away from a road find nothing.
 local function closest_node(p: Point): Point?
     local out, heading = buffer.create(16), buffer.create(4)
@@ -49,10 +36,6 @@ local function closest_node(p: Point): Point?
         return nil
     end
     return { x = buffer.readf32(out, 0), y = buffer.readf32(out, 4), z = buffer.readf32(out, 8) }
-end
-
-function M.road_node(p: Point): Point?
-    return closest_node(p)
 end
 
 -- A node on a car park or a private link plans only empty routes: a choice moves on to the next start.
@@ -86,6 +69,10 @@ local function ring_starts(out: { Point }, from: Point, radius: number)
     end
 end
 
+function M.on_roads(from: Point): boolean
+    return closest_node(from) ~= nil
+end
+
 local function start_nodes(from: Point): { Point }
     local out: { Point } = {}
     add_start(out, closest_node(from))
@@ -111,23 +98,22 @@ local function safe_coord(aim: Point, flags: number): Point?
     return { x = buffer.readf32(out, 0), y = buffer.readf32(out, 4), z = buffer.readf32(out, 8) }
 end
 
+-- The pavement search also returns zebra crossings, which lie on the road.
+local function on_road(q: Point): boolean
+    local ok, yes = call("PATH::IS_POINT_ON_ROAD", "v3->b", q.x, q.y, q.z)
+    return ok and yes == true
+end
+
 function M.pavement(aim: Point): Point?
     for _, flags in { PAVEMENT_FLAGS, WALKABLE_FLAGS } do
         local q = safe_coord(aim, flags)
         if q ~= nil then
-            local okr, road = call("PATH::IS_POINT_ON_ROAD", "v3->b", q.x, q.y, q.z)
-            if not (okr and road == true) then
+            if not on_road(q) then
                 return q
             end
         end
     end
     return nil
-end
-
--- The pavement search also returns zebra crossings, which lie on the road.
-local function on_road(q: Point): boolean
-    local ok, yes = call("PATH::IS_POINT_ON_ROAD", "v3->b", q.x, q.y, q.z)
-    return ok and yes == true
 end
 
 local function toward(from: Point, to: Point, step: number): Point
@@ -245,13 +231,14 @@ local PICKUP_ROUNDS: { Round } = {
     { min = 300, max = 3000, route = 4500 },
     { min = 300, max = 5000, route = 7500 },
 }
+M.PICKUP_MIN = PICKUP_ROUNDS[1].min
 local PICKUPS_PER_ROUND = 8
 local POOL_MIN = 6
 local with_homes = true
 
 -- Many houses have their door in the building model: the data gives only the mailbox, so a yard point stands in.
 local YARD_STEP, YARD_SIDE_MIN = 12, 0.3
-local function yard_door(d: Drops.Drop): Point?
+local function yard_door(d: Drops.Drop): Door?
     local h = math.rad(d.heading)
     local sx, sy = math.cos(h), math.sin(h)
     local side = (d.door.x - d.x) * sx + (d.door.y - d.y) * sy
@@ -262,7 +249,7 @@ local function yard_door(d: Drops.Drop): Point?
     return { x = d.x + sx * k, y = d.y + sy * k, z = d.z }
 end
 
-local function door_of(d: Drops.Drop): Point
+local function door_of(d: Drops.Drop): Door
     if d.mailbox then
         return yard_door(d) or d.door
     end
@@ -278,19 +265,16 @@ function M.skip(p: Point)
     dead[key(p)] = true
 end
 
-local function mark_dead(p: Point)
-    dead[key(p)] = true
-end
-
 -- Drop points (houses and places of the map data, at the kerb of a mainland road) in a ring, not known to have no
 -- route, fresh ones first (freshness by marks within `radius`, none with 0), as places of the pick; `away` keeps
 -- them off a point (the pickup). Also how many lay in the ring and how many were set aside as not fresh. `rush`: only
 -- the places a rush ride goes to; `only`: only the rows it is true for.
 local function drop_candidates(from: Point, lo: number, hi: number, count: number, radius: number, strength: number,
-    away: Point?, place_weight: number, home_weight: number?, with_door: boolean?, rush: boolean?, only: Drops.Only?): ({ Place }, number, number)
+    away: Point?, place_weight: number, home_weight: number?, with_door: boolean?, rush: boolean?, only: Drops.Only?,
+    few: boolean?): ({ Place }, number, number)
     local drops, total, hot = Drops.sample(from, lo, hi, count, home_weight or 1, place_weight,
         function(d: Drops.Drop): number
-            if dead[key(d)] or (away ~= nil and distance(d, away :: Point) <= AWAY_FROM_PICKUP)
+            if dead[key(d)] and not few or (away ~= nil and distance(d, away :: Point) <= AWAY_FROM_PICKUP)
                 or (with_door and d.pickup_only) then
                 return 0
             end
@@ -301,7 +285,8 @@ local function drop_candidates(from: Point, lo: number, hi: number, count: numbe
         table.insert(out, { name = d.name, x = d.x, y = d.y, z = d.z, front = door_of(d),
             door = if d.home and not d.mailbox then d.door else nil, home = d.home, area = d.area, label = d.label,
             yard = d.yard, gate = d.gate, gate_m = d.gate_m, wait = d.wait, long = d.long,
-            traffic = d.traffic, no_way_in = d.no_way_in, rush = d.rush, hangs = d.hangs })
+            traffic = d.traffic, no_way_in = d.no_way_in, rush = d.rush, hangs = d.hangs, heading = d.heading,
+            inside = d.inside, hideouts = d.hideouts })
     end
     return out, total, hot
 end
@@ -381,6 +366,27 @@ function M.release_routes()
     end
 end
 
+local refused_at: number? = nil
+local function sim_create(s: Point, q: Point): (number?, boolean)
+    local ok, id = call("PATH::_SIMULATED_ROUTE_CREATE", "v3,v3->i32", s.x, s.y, s.z, q.x, q.y, q.z)
+    if not ok or type(id) ~= "number" then
+        return nil, false
+    end
+    if id == -1 then
+        if refused_at == nil and next(live) == nil then
+            refused_at = U.clock
+            log("no place for a route: the game's are all taken, asked again every tick")
+        end
+        return nil, true
+    end
+    if refused_at ~= nil then
+        log(string.format("a place for a route again after %.1f s", U.clock - (refused_at :: number)))
+        refused_at = nil
+    end
+    live[id] = true
+    return id, false
+end
+
 local function sim_point(id: number, t: number): Point?
     local at, dir = buffer.create(16), buffer.create(16)
     local ok = call("PATH::_SIMULATED_ROUTE_GET_COORD_AND_DIRECTION", "i32,f32,buf,buf->", id, t, at, dir)
@@ -437,10 +443,10 @@ export type Options = {
     rounds: number,
     refill: (number) -> { Place },
     hi_of: ((number) -> number)?,
+    few: boolean?,
     len_min: number?,
     len_max: number?,
     best_first: boolean,
-    blind_pick: boolean,
     checked_only: boolean?,
 }
 
@@ -523,7 +529,7 @@ function M.pickup_choice(from: Point, homes: boolean, hangs: boolean?): Choice
     end
     return choice("pickup", from, { lo = 0, hi = math.huge, wish = 500, ratio_max = math.huge, end_max = 150,
         rounds = if hangs then HANGS_ROUNDS else #PICKUP_ROUNDS, len_max = if hangs then PICKUP_ROUNDS[HANGS_ROUNDS].route else nil,
-        blind_pick = false, checked_only = hangs, best_first = true, refill = refill, hi_of = hi_of })
+        checked_only = hangs, best_first = true, refill = refill, hi_of = hi_of })
 end
 
 M.RIDE_MIN, M.RIDE_MAX = 500, 7000
@@ -537,7 +543,7 @@ function M.destination_choice(from: Point, wish: number, pickup: Point?, lo: num
     lo, hi = math.max(lo, shortest), math.min(hi, M.RIDE_MAX)
     return choice(if r then "rush destination" else "destination", from, { lo = lo, hi = hi, wish = wish, ratio_max = 2.2,
         end_max = 250, len_min = math.max(shortest, floor or 0), len_max = M.RIDE_MAX,
-        rounds = if w then 4 else 3, blind_pick = false, checked_only = true, best_first = w,
+        rounds = if w then 4 else 3, checked_only = true, best_first = w,
         refill = function(_round: number): { Place }
             return destinations(from, wish, pickup, if w then 12 else 8, skip, w, r)
         end })
@@ -556,7 +562,7 @@ function M.stop_choice(from: Point, lo: number, hi: number, fits: (Point) -> boo
         return not had[key(p)] and fits(p)
     end
     return choice("stop", from, { lo = lo, hi = hi, wish = (lo + hi) / 2, ratio_max = 2.2, end_max = 250, len_min = lo, len_max = hi,
-        rounds = STOP_ROUNDS, blind_pick = false, checked_only = true, best_first = false,
+        rounds = STOP_ROUNDS, checked_only = true, best_first = false,
         refill = function(_round: number): { Place }
             local out, total, hot = drop_candidates(from, lo / DETOUR_MAX, hi / DETOUR_MIN, STOPS_PER_ROUND, ZONE_RADIUS, ZONE_HEAT, nil, 0, 1,
                 true, nil, only)
@@ -566,6 +572,78 @@ function M.stop_choice(from: Point, lo: number, hi: number, fits: (Point) -> boo
             log(string.format("stop search: %d houses fit %.1f to %.1f km, %d taken (%d drawn not fresh)", total, lo / 1000, hi / 1000, #out, hot))
             return out
         end })
+end
+
+local SHOP_ROUNDS: { Round } = {
+    { min = 600, max = 1600, route = 2400 },
+    { min = 600, max = 3000, route = 4500 },
+    { min = 200, max = 3000, route = 4500 },
+}
+local last_shop: string? = nil
+function M.shop_done(p: Point?)
+    last_shop = if p ~= nil then key(p) else nil
+end
+
+function M.shop_choice(from: Point): Choice
+    local function only(row: { any }): boolean
+        return Drops.robbed(row) and key({ x = row[2] / 10, y = row[3] / 10, z = 0 }) ~= last_shop
+    end
+    return choice("shop", from, { lo = 0, hi = math.huge, wish = 500, ratio_max = math.huge, end_max = 150, rounds = #SHOP_ROUNDS, checked_only = true,
+        best_first = true, few = true,
+        hi_of = function(round: number): number
+            return SHOP_ROUNDS[round].route
+        end,
+        refill = function(round: number): { Place }
+            local r = SHOP_ROUNDS[round]
+            local out, total, hot = drop_candidates(from, r.min, r.max, PICKUPS_PER_ROUND, SPOT_RADIUS, SPOT_HEAT, nil, 1, 1, nil, nil, only, true)
+            log(string.format("shop search (%d-%d m): %d of %d (%d drawn not fresh)", r.min, r.max, #out, total, hot))
+            return out
+        end })
+end
+
+local HOUSE_WISH, HOUSE_MOST = 4000, 5000
+local HOUSES: { { lo: number, hi: number, least: number } } = { { lo = 3500, hi = 4500, least = 3000 }, { lo = 3000, hi = 5000, least = 2500 },
+    { lo = 2000, hi = 5000, least = 2000 }, { lo = 1000, hi = 5000, least = 1000 } }
+local ELSEWHERE, OWN = 2, 3
+function M.house_choice(from: Point, try: number, area: number, own: { [string]: boolean }?): Choice
+    local band = HOUSES[math.min(try, #HOUSES)]
+    local had: { [string]: boolean } = {}
+    local function only(row: { any }): boolean
+        return Drops.hideout(row) and (own == nil or try > OWN or own[Drops.key(row)] == true) and not had[key({ x = row[2] / 10, y = row[3] / 10, z = 0 })] and (try > ELSEWHERE or area == 0 or row[9] ~= area)
+    end
+    return choice("house", from, { lo = band.lo, hi = band.hi, wish = HOUSE_WISH, ratio_max = 2.2, end_max = 250, len_min = band.least, len_max = HOUSE_MOST, rounds = 3,
+        checked_only = true, best_first = false, few = true,
+        refill = function(_round: number): { Place }
+            local out, total, hot = drop_candidates(from, band.lo / DETOUR_MAX, band.hi / DETOUR_MIN, PICKUPS_PER_ROUND, ZONE_RADIUS, ZONE_HEAT, nil, 0, 1,
+                true, nil, only, true)
+            for _, p in out do
+                had[key(p)] = true
+            end
+            log(string.format("house search %d: %d fit %.1f to %.1f km, %d taken (%d drawn not fresh)", try, total, band.lo / 1000, band.hi / 1000, #out, hot))
+            return out
+        end })
+end
+
+local ABOUT, ABOUT_LO, ABOUT_HI = 2900, 1800, 3500
+local NEAREST_LO, NEAREST_HI, ALL = 1000, 30000, 200
+function M.house_about(from: Point, own: { [string]: boolean }?): Place?
+    local function mine(row: { any }): boolean
+        return Drops.hideout(row) and own ~= nil and own[Drops.key(row)] == true
+    end
+    for _, r in { { lo = ABOUT_LO, hi = ABOUT_HI, wish = ABOUT, only = mine }, { lo = ABOUT_LO, hi = ABOUT_HI, wish = ABOUT, only = Drops.hideout },
+        { lo = NEAREST_LO, hi = NEAREST_HI, wish = 0, only = Drops.hideout } } do
+        local best: Place?, off = nil, math.huge
+        for _, p in drop_candidates(from, r.lo, r.hi, ALL, 0, 0, nil, 0, 1, true, nil, r.only) do
+            local d = math.abs(distance(p, from) - r.wish)
+            if d < off then
+                best, off = p, d
+            end
+        end
+        if best ~= nil then
+            return best
+        end
+    end
+    return nil
 end
 
 local function judge(c: Choice, pr: Probe): boolean
@@ -607,16 +685,9 @@ local function judge(c: Choice, pr: Probe): boolean
 end
 
 -- Empties from a start not yet proven are the start's fault: the next start plans those goals again.
-local START_EMPTY_MAX, START_GIVE_UP = 2, 4
-local function empty_route(c: Choice, p: Place): boolean
-    if c.start_ok or c.retried[key(p)] then
-        mark_dead(p)
-        return false
-    end
-    table.insert(c.start_empty, p)
-    if #c.start_empty < START_EMPTY_MAX then
-        return false
-    end
+local START_EMPTY_MAX, START_GIVE_UP, FEW_STARTS = 2, 4, 5
+
+local function next_start(c: Choice): boolean
     while c.start_i >= #c.starts and c.ring_i < #START_RINGS do
         c.ring_i += 1
         local had = #c.starts
@@ -624,7 +695,7 @@ local function empty_route(c: Choice, p: Place): boolean
         log(string.format("  starts used up: ring of %d m adds %d", START_RINGS[c.ring_i], #c.starts - had))
     end
     if c.start_i >= #c.starts then
-        return #c.start_empty >= START_GIVE_UP
+        return false
     end
     local again = c.start_empty
     for _, q in again do
@@ -645,7 +716,29 @@ local function empty_route(c: Choice, p: Place): boolean
     log(string.format("  start %.1f %.1f %.1f plans only empty routes: next start %.1f %.1f %.1f (%.0f m away)",
         c.start.x, c.start.y, c.start.z, s.x, s.y, s.z, distance(s, c.from)))
     c.start = s
-    return false
+    return true
+end
+
+local function empty_route(c: Choice, p: Place): boolean
+    if c.o.few then
+        if c.start_ok then
+            return false
+        end
+        table.insert(c.start_empty, p)
+        if #c.probes > 0 or c.next_i <= #c.list then
+            return false
+        end
+        return c.start_i >= FEW_STARTS or not next_start(c)
+    end
+    if c.start_ok or c.retried[key(p)] then
+        M.skip(p)
+        return false
+    end
+    table.insert(c.start_empty, p)
+    if #c.start_empty < START_EMPTY_MAX or next_start(c) then
+        return false
+    end
+    return #c.start_empty >= START_GIVE_UP
 end
 
 function M.choose_tick(c: Choice, dt: number)
@@ -684,18 +777,16 @@ function M.choose_tick(c: Choice, dt: number)
     end
     while #c.probes < BATCH and c.next_i <= #c.list do
         local p = c.list[c.next_i]
-        c.next_i += 1
-        if dead[key(p)] then
+        if dead[key(p)] and not c.o.few then
+            c.next_i += 1
             continue
         end
-        local s = c.start
-        local q = p.gate or p
-        local ok, id = call("PATH::_SIMULATED_ROUTE_CREATE", "v3,v3->i32", s.x, s.y, s.z, q.x, q.y, q.z)
-        local pid: number? = if ok and type(id) == "number" and id ~= -1 then id else nil
-        if pid ~= nil then
-            live[pid] = true
+        local id, refused = sim_create(c.start, p.gate or p)
+        if refused then
+            break
         end
-        table.insert(c.probes, { p = p, id = pid, t = 0, state = if pid ~= nil then "wait" else "none", len = 0,
+        c.next_i += 1
+        table.insert(c.probes, { p = p, id = id, t = 0, state = if id ~= nil then "wait" else "none", len = 0,
             eta = -1, end_gap = -1 })
     end
     for _, pr in c.probes do
@@ -730,8 +821,8 @@ function M.choose_tick(c: Choice, dt: number)
         end
         if pr.state == "ok" and pr.len > 0 and not c.start_ok then
             c.start_ok = true
-            for _, q in c.start_empty do
-                mark_dead(q)
+            for _, q in if c.o.few then {} else c.start_empty do
+                M.skip(q)
             end
             c.start_empty = {}
         end
@@ -740,8 +831,7 @@ function M.choose_tick(c: Choice, dt: number)
             return
         end
         if pr.state == "ok" and pr.len <= 0 and empty_route(c, pr.p) then
-            finish(c, if c.o.blind_pick then fallback(c) else nil, nil,
-                if c.o.blind_pick then "no start plans a route, unchecked" else "no start plans a route")
+            finish(c, nil, nil, "no start plans a route")
             return
         end
     end

@@ -17,7 +17,7 @@ function M.tick(left: number)
             late, shown = true, nil
             Line.off("clock")
             Line.note(Text.get(Text.TOO_LATE))
-            log("the rush ride's time is up")
+            log("the time is up")
         end
         return
     end

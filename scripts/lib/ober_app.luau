@@ -58,6 +58,7 @@ local app_icon: any = 0
 local in_ours = false
 local our_row = 0
 local screen_ours = false
+local says_on = false
 
 local function gameui_phone(): any
     local gameui = (vise :: any).gameui
@@ -207,7 +208,8 @@ local function set_screen_ours(on: boolean)
         set_words(LBL_SECTION, Text.get(Text.STATUS))
         set_words(LBL_ROW2, button_words())
         avatars_ours(true)
-        Screen.show(true, hooks.ready(), blocked())
+        says_on = hooks.ready()
+        Screen.show(true, says_on, blocked())
     elseif screen_ours then
         Screen.show(false, hooks.ready(), false)
         live_restore()
@@ -253,6 +255,17 @@ local function close_phone()
     close_wanted_at = U.clock
 end
 
+-- The open screen keeps the words it was built with.
+local function says_now()
+    says_on = hooks.ready()
+    Screen.show(true, says_on, blocked())
+    local live = live_set(LBL_SUB, LBL_SUB_ALT, status_words())
+    live = live_set(LBL_ROW2, LBL_ROW2_ALT, button_words()) and live
+    if not live and not Screen.available() then
+        close_phone()
+    end
+end
+
 local function close_tick()
     if backs_left > 0 and U.clock >= back_at then
         pcall(vise.native.call, "PAD::SET_CONTROL_VALUE_NEXT_FRAME", "i32,u32,f32->b", 0, BACK_ACTION, 1.0)
@@ -272,6 +285,26 @@ local focus_slot, focus_tile = -1, 0
 local FOCUS_KEPT = 0.5
 local focus_ours_at: number? = nil
 local focus_seen = "not asked"
+local our_slot: number? = nil
+
+local function slot_is_ours(slot: number): boolean
+    local phone = gameui_phone()
+    if phone ~= nil and phone.home_apps ~= nil then
+        local ok, rows = pcall(phone.home_apps)
+        if ok and type(rows) == "table" then
+            for _, row in rows do
+                if row.slot == slot and row.tile_id == CLONE_OF then
+                    if row.id == app_id then
+                        our_slot = slot
+                    elseif our_slot == slot then
+                        our_slot = nil
+                    end
+                end
+            end
+        end
+    end
+    return our_slot == slot
+end
 
 -- The phone can leave our screen with neither "back" nor "closed" among its messages, so VISE's count of the home's
 -- clears is looked at too: it stands still from the tile's press to the way out.
@@ -315,6 +348,9 @@ local function focus_tick()
     end
     if kind == "vise_app" and id == app_id then
         focus_ours_at = U.clock
+        if type(s.focused_slot) == "number" and s.focused_slot >= 0 then
+            our_slot = s.focused_slot
+        end
     elseif kind ~= "none" then
         focus_ours_at = nil
     end
@@ -355,13 +391,17 @@ local function phone_tick()
     elseif kind == MSG_ACTION and arg == ACTION_OPEN and not in_ours then
         local ours_ago = if focus_ours_at ~= nil then U.clock - (focus_ours_at :: number) else math.huge
         if launches() == 0 then
-            if ours_ago > FOCUS_KEPT then
+            if ours_ago <= FOCUS_KEPT then
+                log(string.format("phone app: VISE counted no launch, its focus was on our tile %.2f s before (%s)",
+                    ours_ago, focus_seen))
+            elseif focus_tile == CLONE_OF and slot_is_ours(focus_slot) then
+                log(string.format("phone app: VISE counted no launch, the highlight was on our slot %d (VISE's focus: %s)",
+                    focus_slot, focus_seen))
+            else
                 log(string.format("phone: an app opened and was not counted as ours (last focus: slot %d, tile %08X; "
-                    .. "VISE's focus before: %s)", focus_slot, focus_tile, focus_seen))
+                    .. "VISE's focus before: %s; our slot: %s)", focus_slot, focus_tile, focus_seen, tostring(our_slot)))
                 return
             end
-            log(string.format("phone app: VISE counted no launch, its focus was on our tile %.2f s before (%s)", ours_ago,
-                focus_seen))
         end
         -- Not popped: the phone opens the Settings screen for our tile. Our words go in first (read when it builds).
         set_screen_ours(true)
@@ -394,14 +434,7 @@ local function phone_tick()
             if hooks.ready() == was then
                 log("our screen: the press starts nothing (" .. tostring(hooks.refusal()) .. ")")
             else
-                -- The open screen keeps the words it was built with: if the live fields fail
-                -- the phone goes away, so the next open is right.
-                Screen.show(true, hooks.ready(), blocked())
-                local live = live_set(LBL_SUB, LBL_SUB_ALT, status_words())
-                live = live_set(LBL_ROW2, LBL_ROW2_ALT, button_words()) and live
-                if not live then
-                    close_phone()
-                end
+                says_now()
             end
         end
 
@@ -416,6 +449,9 @@ function M.tick()
     end
     focus_tick()
     phone_tick()
+    if screen_ours and hooks.ready() ~= says_on then
+        says_now()
+    end
     close_tick()
     Screen.tick()
 end

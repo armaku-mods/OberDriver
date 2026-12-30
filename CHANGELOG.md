@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.8.0
+
+New
+- New ride type: getaway driver. Someone needs a pickup. Offered only in a vehicle with two free seats.
+- Start a shift in the app at any time, on foot too. It is no longer tied to one car: change vehicles on the way to a fare without starting the shift again.
+- On a getaway ride you can even change vehicles during the escape.
+
+Changes
+- Rides with several stops are gone.
+- Rush and getaway rides come up more often. Decline one and the next offer is an ordinary ride.
+- Fares behave better again, from getting in to finding their way at the destination.
+- The app has a picture for every one of your most visited locations.
+- A fare that does not fit your BuckMe account is paid in cash.
+
+Fixes
+- The Ober tile no longer opens the phone's settings. Thanks to neocromicon for reporting it.
+
 ## 0.7.0
 
 New

@@ -13,5 +13,7 @@ return {
         require("ober_drops_2"),
         require("ober_drops_3"),
         require("ober_drops_4"),
+        require("ober_drops_5"),
+        require("ober_drops_6"),
     },
 }

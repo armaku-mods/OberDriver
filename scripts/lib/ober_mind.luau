@@ -200,6 +200,10 @@ function M.flee(ped: string)
 end
 
 function M.busy(ped: string): string?
+    local okd, dead = call("PED::IS_PED_DEAD_OR_DYING", "h,b->b", ped, true)
+    if okd and dead == true then
+        return "dead"
+    end
     local player = H.player_ped()
     if player ~= nil then
         local okc, fighting = call("PED::IS_PED_IN_COMBAT", "h,h->b", ped, player)

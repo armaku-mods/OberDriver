@@ -10,6 +10,7 @@ export type Door = { id: string?, ent: string, d: number, p: Point, model: strin
     ratio: number?, front: number, back: number }
 type Scan = { what: string, at: Point, stage: number, n: number, i: number, doors: { Door } }
 type Watch = { id: string, t: number, unlocked: boolean, at: Point, seen: boolean }
+type Held = { id: string, at: Point, needed: () -> boolean }
 
 local M = {}
 
@@ -30,6 +31,16 @@ local sets: { [string]: string } = {}
 local scan: Scan? = nil
 local queue: { Scan } = {}
 local watched: { Watch } = {}
+local held: { Held } = {}
+
+local function holds(id: string): boolean
+    for _, h in held do
+        if h.id == id then
+            return true
+        end
+    end
+    return false
+end
 
 local function itemset(key: string): string?
     local set = sets[key]
@@ -191,11 +202,6 @@ function M.objects(at: Point, r: number): { string }
     return out
 end
 
-function M.heading(ent: string): number?
-    local ok, h = call("ENTITY::GET_ENTITY_HEADING", "h->f32", ent)
-    return if ok and type(h) == "number" then h else nil
-end
-
 local sizes: { [string]: { number } } = {}
 function M.dimensions(model: string): { number }?
     local known = sizes[model]
@@ -269,8 +275,19 @@ function M.after(id: string, unlocked: boolean, at: Point)
     table.insert(watched, { id = id, t = 0, unlocked = unlocked, at = at, seen = false })
 end
 
+function M.ahead(id: string, at: Point, needed: () -> boolean): boolean
+    if not M.unlock(id) then
+        return false
+    end
+    table.insert(held, { id = id, at = at, needed = needed })
+    return true
+end
+
 -- Unlocked by us and not locked again yet: shut, it does not give way to someone who walks against it.
 function M.ours(id: string): boolean
+    if holds(id) then
+        return true
+    end
     for _, w in watched do
         if w.id == id and w.unlocked then
             return true
@@ -289,8 +306,18 @@ local function shut(id: string): boolean
 end
 
 local function watch_tick(dt: number)
+    for i = #held, 1, -1 do
+        local h = held[i]
+        if not h.needed() then
+            table.remove(held, i)
+            M.after(h.id, true, h.at)
+        end
+    end
     for i = #watched, 1, -1 do
         local w = watched[i]
+        if holds(w.id) then
+            continue
+        end
         w.t += dt
         local ped = H.player_ped()
         local player = if ped ~= nil then position(ped) else nil
@@ -359,7 +386,7 @@ end
 
 -- A door we unlocked is still to be locked again.
 function M.watching(): boolean
-    return #watched > 0
+    return #watched > 0 or #held > 0
 end
 
 function M.release()
@@ -369,7 +396,16 @@ function M.release()
     sets = {}
     scan = nil
     queue = {}
+    for _, h in held do
+        M.hand_back(h.id)
+    end
+    for _, w in watched do
+        if w.unlocked then
+            M.hand_back(w.id)
+        end
+    end
     watched = {}
+    held = {}
 end
 
 return M

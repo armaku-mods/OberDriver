@@ -105,11 +105,20 @@ local function area_card(x: number, y: number, w: number, h: number, words: stri
     Phone.line(tx, cy, words, "regular", Phone.fit(words, "regular", size, 340), GREY, a)
     local logo = if pic ~= nil then pic.logo else nil
     local k = if logo ~= nil then logo.scale or 1 else 1
-    if logo ~= nil and Phone.game_image(logo.key, x + PAD - 4, y + h * 0.69 - 28 * k, (logo.u2 - logo.u1) * 224 * k, 56 * k,
+    local lx, ly = x + PAD - 4, y + h * 0.69
+    if logo ~= nil and Phone.game_image(logo.key, lx, ly - 28 * k + (logo.down or 0), (logo.u2 - logo.u1) * 224 * k, 56 * k,
         WHITE, a, logo.u1, 0, logo.u2, 1) then
+        local word = pic.word
+        if word ~= nil then
+            Phone.lettering(word.x, word.y, word.w, lx, ly - word.up, word.colour, a)
+        end
         return
     end
-    Phone.line(x + PAD, y + h * 0.69, name, "semibold", Phone.fit(name, "semibold", 37, w - 2 * PAD), WHITE, a)
+    local own = if pic ~= nil then pic.own else nil
+    if own ~= nil and Phone.lettering(own.x, own.y, own.w, lx, ly - 28, WHITE, a) then
+        return
+    end
+    Phone.line(x + PAD, ly, name, "semibold", Phone.fit(name, "semibold", 37, w - 2 * PAD), WHITE, a)
 end
 
 local function splash(a: number)

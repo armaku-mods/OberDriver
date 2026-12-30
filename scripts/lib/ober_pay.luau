@@ -11,6 +11,7 @@ local call, log = U.call, U.log
 local M = {}
 
 local BASE, PER_KM = 12, 15
+local NEXT_BASE = 20
 -- The ride's target time: the route at this speed (m/s) plus some seconds to pull away.
 local REF_SPEED, PULL_AWAY = 20, 15
 local TIP_MAX = 0.5
@@ -108,8 +109,8 @@ function M.cancel()
     ride, rush, sum = nil, nil, nil
 end
 
-local function price(route_m: number, times: number): number
-    return math.floor((BASE + route_m / 1000 * PER_KM) * times + 0.5)
+local function price(route_m: number, times: number, base: number?): number
+    return math.floor(((base or BASE) + route_m / 1000 * PER_KM) * times + 0.5)
 end
 
 -- The share of the fare a ride's time is worth as a tip, and its target.
@@ -166,10 +167,10 @@ end
 -- out in it. Answers the price, the tip of each, and the price without what fell away.
 function M.stop(cab: string, route_m: number, gone: { number }, out: number, k: number, n: number, next_m: number?): (number, number, number)
     local times = worth(cab)
-    local own = price(route_m, times)
+    local own = price(route_m, times, if k == 1 and #gone == 0 then BASE else NEXT_BASE)
     local fare = own
-    for _, m in gone do
-        fare += price(m, times)
+    for i, m in gone do
+        fare += price(m, times, if k == 1 and i == 1 then BASE else NEXT_BASE)
     end
     local r = ride or { route_m = route_m, t = 0, body = -1, engine = -1 }
     local share, target = 0, 0
@@ -197,26 +198,54 @@ end
 
 -- The pay goes to the bank account (the shared account the pay app's income notice stands for).
 local BANK, WALLET = 0x545AA73A, 0x96F2DE61
+local HAND = 20000
+
+local SHOWN = " (the wallet was empty: the game shows it)"
+
+local function into_wallet(n: number): (boolean, any, boolean, boolean)
+    local okb, before = call("VISE::_ADD_CASH", "u32,i64->i64", WALLET, 0)
+    if okb and type(before) == "number" and before + n > HAND then
+        return false, before, false, true
+    end
+    local ok, cash = call("VISE::_ADD_CASH", "u32,i64->i64", WALLET, n)
+    local booked = ok and type(cash) == "number" and cash >= 0
+    return booked, if ok then cash else "?", booked and okb and before == 0, false
+end
+
+function M.cash(amount: number): (boolean, boolean)
+    local booked, cash, shown, full = into_wallet(math.floor(amount + 0.5))
+    log(string.format("cash in hand: %d, %s%s", amount, if booked then "now " .. tostring(cash) elseif full then string.format("not booked: the hand is full (cash %d)", cash)
+        else "not booked", if shown then SHOWN else ""))
+    return booked, shown
+end
 
 -- Before the story opens the account (-1) it goes to the cash in hand.
-function M.credit(amount: number): (boolean, boolean)
+function M.credit(amount: number): (boolean, boolean, boolean)
     local n = math.floor(amount + 0.5)
-    local ok, balance = call("VISE::_ADD_CASH", "u32,i64->i64", BANK, n)
-    if not ok then
-        log("pay not booked: no VISE::_ADD_CASH")
-        return false, false
+    local okr, room = call("VISE::_BANK_ROOM", "->i64")
+    local bank_full, balance: any = okr and type(room) == "number" and room >= 0 and n > room, "?"
+    if not bank_full then
+        local ok
+        ok, balance = call("VISE::_ADD_CASH", "u32,i64->i64", BANK, n)
+        if not ok then
+            log("pay not booked: no VISE::_ADD_CASH")
+            return false, false, false
+        end
+        if type(balance) == "number" and balance >= 0 then
+            log(string.format("pay booked: %d, bank %d", n, balance))
+            return true, false, false
+        end
     end
-    if type(balance) == "number" and balance >= 0 then
-        log(string.format("pay booked: %d, bank %d", n, balance))
-        return true, false
+    local booked, cash, shown, full = into_wallet(n)
+    if booked then
+        log(string.format("pay booked: %d, paid in cash (%s), cash %d%s", n, if bank_full then string.format("the bank is full: room %d", room) else "no BuckMe account", cash,
+            if shown then SHOWN else ""))
+        return true, true, shown
     end
-    local okw, cash = call("VISE::_ADD_CASH", "u32,i64->i64", WALLET, n)
-    if okw and type(cash) == "number" and cash >= 0 then
-        log(string.format("pay booked: %d, paid in cash (no BuckMe account), cash %d", n, cash))
-        return true, true
-    end
-    log(string.format("pay not booked: bank %s, cash %s", tostring(balance), tostring(if okw then cash else "?")))
-    return false, false
+    log("pay not booked: " .. (if bank_full then string.format("the bank is full (room %d), %s (cash %s)", room, if full then "the hand too" else "nor in cash", tostring(cash))
+        elseif full then string.format("no BuckMe account, the hand is full (cash %d)", cash)
+        else string.format("bank %s, cash %s", tostring(balance), tostring(cash))))
+    return false, false, false
 end
 
 return M

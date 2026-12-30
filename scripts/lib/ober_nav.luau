@@ -18,7 +18,7 @@ local WAIT = 5
 local KEEP = 20
 local last_at = -math.huge
 
-type Query = { id: number, t: number }
+type Query = { t: number }
 local queries: { [number]: Query } = {}
 
 function M.ask(from: Point, to: Point): number?
@@ -42,7 +42,7 @@ function M.ask(from: Point, to: Point): number?
     if not ok or type(id) ~= "number" or id == -1 then
         return nil
     end
-    queries[id] = { id = id, t = U.clock }
+    queries[id] = { t = U.clock }
     return id
 end
 

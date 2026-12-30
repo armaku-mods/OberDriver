@@ -1,14 +1,14 @@
 --!strict
--- The line at the bottom, one owner for all of Ober's words there: each part puts up and takes off only its own.
+-- The line at the bottom: each part puts up and takes off only its own.
 
 local U = require("ober_util")
 local call, log = U.call, U.log
 
 local M = {}
 
-export type Part = "note" | "seat" | "full" | "offer" | "stop" | "leg" | "clock" | "search"
-local ORDER: { Part } = { "note", "seat", "full", "offer", "stop", "leg", "clock", "search" }
-local GOES_ON = { offer = true, stop = true, leg = true } :: { [string]: boolean }
+export type Part = "note" | "seat" | "full" | "offer" | "stop" | "lose" | "leg" | "clock" | "search"
+local ORDER: { Part } = { "note", "seat", "full", "offer", "stop", "lose", "leg", "clock", "search" }
+local GOES_ON = { offer = true, stop = true, lose = true, leg = true } :: { [string]: boolean }
 
 type Words = { text: string, left: number? }
 local up: { [string]: Words } = {}

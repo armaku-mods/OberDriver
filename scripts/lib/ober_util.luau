@@ -9,7 +9,6 @@ type Point = { x: number, y: number, z: number }
 
 local failures: { [string]: boolean } = {}
 
-
 local function call(name: string, sig: string, ...: any): (boolean, ...any)
     local result = table.pack(pcall(vise.native.call, name, sig, ...))
     if not result[1] then
@@ -122,5 +121,10 @@ M.speed = speed
 M.exists = exists
 M.model_of = model_of
 M.game_clock_tick = game_clock_tick
+
+function M.yes(name: string, sig: string, ...: any): boolean
+    local ok, v = M.call(name, sig, ...)
+    return ok and v == true
+end
 
 return M

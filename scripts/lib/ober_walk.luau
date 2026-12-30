@@ -76,6 +76,11 @@ function M.straight(ped: string, p: Point, ms: number, pace: number?): boolean
     return ok
 end
 
+local hurried: { [string]: boolean } = {}
+function M.pace(ped: string, pace: number?): number
+    return if hurried[ped] then math.max(pace or 1, 2) else pace or 1
+end
+
 -- With `rise` progress counts in 3D: a walk down from an upper floor starts right above the point. With `way`, the
 -- length of the path planned for it, the walk's time goes by that and not by the straight line.
 function M.start(ped: string, to: Point, radius: number, straight: boolean?, rise: number?, pace: number?, way: number?): boolean
@@ -86,7 +91,7 @@ function M.start(ped: string, to: Point, radius: number, straight: boolean?, ris
     local ok = false
     local by_nav = false
     if nav_ok and not straight then
-        ok = nav(ped, to, radius, pace or 1)
+        ok = nav(ped, to, radius, M.pace(ped, pace))
         by_nav = ok
         if not ok then
             nav_ok = false
@@ -94,30 +99,30 @@ function M.start(ped: string, to: Point, radius: number, straight: boolean?, ris
         end
     end
     if not ok then
-        ok = M.straight(ped, to, ms)
+        ok = M.straight(ped, to, ms, M.pace(ped))
     end
     if ok then
         walks[ped] = { to = to, radius = radius, t = 0, limit = limit, best = d, since = 0, nav = by_nav,
-            pace = pace or 1, rise = rise,
+            pace = M.pace(ped, pace), rise = rise,
             noroute = 0, anchor = from, still = 0, asked = false, asked_at = 0 }
     end
     return ok
 end
 
-function M.tick(ped: string, dt: number): (string, boolean)
+function M.tick(ped: string, dt: number): string
     local w = walks[ped]
     if w == nil then
-        return "none", false
+        return "none"
     end
     w.t += dt
     local p = position(ped)
     if p == nil then
-        return "walking", w.nav
+        return "walking"
     end
     local d = if w.rise ~= nil then dist3(p, w.to) else distance(p, w.to)
     if distance(p, w.to) <= w.radius + 0.8 and math.abs(p.z - w.to.z) < (w.rise or THERE_RISE) then
         walks[ped] = nil
-        return "there", w.nav
+        return "there"
     end
     -- the game's scripts give up on a nav mesh walk once it reports "no route" (2)
     if w.nav then
@@ -126,7 +131,7 @@ function M.tick(ped: string, dt: number): (string, boolean)
         if w.noroute >= NOROUTE_SECONDS then
             walks[ped] = nil
             log(string.format("nav mesh walk has no route (%.1f m short after %.0f s)", d, w.t))
-            return "stuck", true
+            return "stuck"
         end
     end
     if d < w.best - 0.5 then
@@ -151,53 +156,33 @@ function M.tick(ped: string, dt: number): (string, boolean)
             log(string.format("nav mesh walk halted %.1f m short after %.0f s: asked again from here", d, w.t))
             w.since, w.still, w.best, w.asked_at = 0, 0, d, d
             w.limit = w.t + 10 + d * 2
-            return "walking", true
+            return "walking"
         end
     end
     local stall = if w.asked then STALL_ASKED else STALL_SECONDS
     if (w.since > stall and w.still > stall) or w.t > w.limit then
         walks[ped] = nil
         log(string.format("%s walk stuck %.1f m short after %.0f s", if w.nav then "nav mesh" else "straight", d, w.t))
-        return "stuck", w.nav
+        return "stuck"
     end
-    return "walking", w.nav
+    return "walking"
 end
 
 function M.forget(ped: string)
     walks[ped] = nil
 end
 
--- The map data's door is its frame: outside is the nearest walkable spot off the interior.
-local DOOR_NEAR = 4
-local DOOR_STEPS = { 0, 1.5, 3 }
-function M.door_spot(door: Point, outside: Point?): (Point?, string)
-    local missed = {}
-    for _, step in DOOR_STEPS do
-        local aim = door
-        if step > 0 then
-            if outside == nil then
-                break
-            end
-            local o = outside :: Point
-            local d = distance(door, o)
-            if d <= step then
-                break
-            end
-            aim = { x = door.x + (o.x - door.x) * step / d, y = door.y + (o.y - door.y) * step / d, z = door.z }
-        end
-        local out = buffer.create(16)
-        local ok, found = call("PATH::GET_SAFE_COORD_FOR_PED", "v3,b,buf,i32->b", aim.x, aim.y, aim.z, true, out, 4 + 8)
-        if ok and found then
-            local q = { x = buffer.readf32(out, 0), y = buffer.readf32(out, 4), z = buffer.readf32(out, 8) }
-            if distance(q, door) <= DOOR_NEAR and math.abs(q.z - door.z) <= THERE_RISE then
-                return q, ""
-            end
-            table.insert(missed, string.format("%.1f m off %+.1f m", distance(q, door), q.z - door.z))
+function M.hurry(ped: string, on: boolean)
+    hurried[ped] = if on then true else nil
+    local w = walks[ped]
+    if on and w ~= nil and w.pace < 2 then
+        w.pace = 2
+        if w.nav then
+            nav(ped, w.to, w.radius, 2)
         else
-            table.insert(missed, "nothing")
+            M.straight(ped, w.to, math.floor((w.limit - w.t) * 1000), 2)
         end
     end
-    return nil, table.concat(missed, ", ")
 end
 
 return M
