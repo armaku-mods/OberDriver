@@ -181,6 +181,13 @@ function M.locked(veh: string): boolean
     return M.lock(veh) == LOCKED
 end
 
+local ROOM, LEFT = buffer.create(16), buffer.create(16)
+function M.dry(veh: string): boolean
+    buffer.writef32(ROOM, 0, 0)
+    call("VEHICLE::_GET_VEHICLE_PETROL_CAPACITY_AND_LEVEL", "h,buf,buf->", veh, ROOM, LEFT)
+    return buffer.readf32(ROOM, 0) > 0 and buffer.readf32(LEFT, 0) <= 0
+end
+
 -- GET_VEHICLE_CLASS 18 emergency, 19 military.
 M.BLOCKED_CLASSES = { [18] = "emergency", [19] = "military" } :: { [number]: string }
 local NOT_ROAD = { "VEHICLE::IS_THIS_MODEL_A_BOAT", "VEHICLE::_IS_THIS_MODEL_A_JETSKI", "VEHICLE::IS_THIS_MODEL_A_HELI",

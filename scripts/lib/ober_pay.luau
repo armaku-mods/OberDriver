@@ -42,6 +42,9 @@ type Rush = { limit: number, t: number }
 local rush: Rush? = nil
 
 local function health(cab: string): (number, number)
+    if not U.exists(cab) then
+        return -1, -1
+    end
     local okb, body = call("VEHICLE::GET_VEHICLE_BODY_HEALTH", "h->f32", cab)
     local oke, engine = call("VEHICLE::GET_VEHICLE_ENGINE_HEALTH", "h->f32", cab)
     return if okb and type(body) == "number" then body else -1, if oke and type(engine) == "number" then engine else -1
@@ -49,6 +52,9 @@ end
 
 -- What the fare is multiplied by in this car, and the car's price; 1 and nil for one the game has no price for.
 local function worth(cab: string): (number, number?)
+    if not U.exists(cab) then
+        return 1, nil
+    end
     local price = Prices[string.upper(string.sub(tostring(U.model_of(cab)), 3))]
     if price ~= nil then
         for _, band in BANDS do

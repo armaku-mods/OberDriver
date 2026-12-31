@@ -3,6 +3,7 @@
 -- ride over whole (`M.step`); what the two do after it, `M.tick` looks after.
 
 local H = require("vise_helpers")
+local Team = require("ober_team")
 local U = require("ober_util")
 local Peds = require("ober_peds")
 local Cabs = require("ober_cabs")
@@ -74,7 +75,7 @@ local PACE, STUCK, FARTHER, TRIES = 2.0, 3.0, 1.0, 2
 local LOOKS, SHIFTED, ROUND_FROM = 0.2, 1.5, 5.0
 local OFF_CAB, CORNER = 2.5, 3.0
 local PASSED = 20
-local BOARD_LIMIT, LOST_AT = 60, 150
+local BOARD_LIMIT, LOST_AT = 60, Team.RANGE
 local ALONG, STAYS_FOR, NEARER = 30, 10, 1
 local FIGHTS_WITHIN, TOLD_OFF_EVERY, BACK_PACE = 10, 2, 3.0
 local FALLS, FALLS_FOR = 9.0, 0.5
@@ -88,7 +89,7 @@ local POLICE_NEAR, SHOOTS_AT, FOUND_AT = 120, 50, 60
 local PISTOL = 0x5875B5DC -- vise-validate: item-hash
 local ALLY, COP, PLAYER = 0xA448EF1C, 0xA49E591C, 0x6F0783F5
 local CREW_NAME = 0x393CF946
-local LIKE, HATE = 2, 5
+local LIKE, NOTHING, HATE = 2, 3, 5
 local LEAVES_CAR, DRIVE_BYS, STANDS = 75, 61, 43
 local NO_PANIC = 69
 local COMPANION, FIGHTS_THREATS = 0x8B214D16, 2
@@ -112,7 +113,7 @@ local loose: { Crew } = {}
 local heat: Crew? = nil
 local strays: { Make } = {}
 local crew_group: number? = nil
-local made_group: string? = nil
+local enemies = false
 local holding: Crew? = nil
 
 local function number_of(name: string, sig: string, ...: any): number
@@ -179,35 +180,34 @@ local function crew(): number
         local g = buffer.readu32(out, 0)
         g = if g ~= 0 then g else CREW_NAME
         crew_group = g
-        for _, r in { { LIKE, g, g }, { LIKE, g, PLAYER }, { LIKE, PLAYER, g }, { LIKE, g, ALLY }, { LIKE, ALLY, g }, { HATE, g, COP }, { HATE, COP, g } } do
+        for _, r in { { LIKE, g, g }, { LIKE, g, PLAYER }, { LIKE, PLAYER, g }, { LIKE, g, ALLY }, { LIKE, ALLY, g } } do
             call("PED::SET_RELATIONSHIP_BETWEEN_GROUPS", "i32,u32,u32->", r[1], r[2], r[3])
         end
     end
     return crew_group :: number
 end
 
+local function feud(on: boolean)
+    if enemies ~= on then
+        enemies = on
+        local g, r = crew(), if on then HATE else NOTHING
+        call("PED::SET_RELATIONSHIP_BETWEEN_GROUPS", "i32,u32,u32->", r, g, COP)
+        call("PED::SET_RELATIONSHIP_BETWEEN_GROUPS", "i32,u32,u32->", r, COP, g)
+        log(if on then "the robbers and the police are enemies" else "the robbers and the police have nothing against each other")
+    end
+end
+
 local function unhurt(ped: string, on: boolean)
     call("ENTITY::SET_ENTITY_INVINCIBLE", "h,b->", ped, on)
 end
 
-local function drivers_group(player: string?): string?
-    if player == nil then
-        return nil
-    end
-    local ok, own = call("PED::GET_PED_GROUP_INDEX", "h->h", player)
-    return if ok and type(own) == "string" and own ~= NOBODY and yes("PED::DOES_GROUP_EXIST", "h->b", own) then own else nil
-end
-
 local function group_for(p: One, player: string?): string?
-    local own = drivers_group(player)
+    local own = Team.group(player)
     if own ~= nil or player == nil or U.clock < p.asks_at then
         return own
     end
-    local ok, made = call("PED::CREATE_GROUP", "i32->h", 2)
-    if ok and type(made) == "string" and made ~= NOBODY then
-        call("PED::SET_PED_AS_GROUP_LEADER", "h,h,b->", player, made, true)
-        made_group = made
-        log("the driver had no group: one is made")
+    local made = Team.make(player)
+    if made ~= nil then
         return made
     end
     p.asks_at = U.clock + EVERY
@@ -216,13 +216,6 @@ local function group_for(p: One, player: string?): string?
         log(string.format("the driver has no group: robber %d cannot go along", p.n))
     end
     return nil
-end
-
-local function give_group()
-    if made_group ~= nil and yes("PED::DOES_GROUP_EXIST", "h->b", made_group) then
-        call("PED::REMOVE_GROUP", "h->", made_group)
-    end
-    made_group = nil
 end
 
 local function own_seat(c: Crew, p: One)
@@ -238,8 +231,7 @@ end
 local function enter_group(c: Crew, p: One, own: string?)
     if own ~= nil and not p.member then
         p.member, p.asks_at = true, U.clock + EVERY
-        call("PED::SET_GROUP_SEPARATION_RANGE", "h,f32->", own, LOST_AT)
-        call("PED::SET_PED_AS_GROUP_MEMBER", "h,h->", p.ped, own)
+        Team.add(p.ped, own)
         own_seat(c, p)
     end
 end
@@ -251,7 +243,7 @@ local function leave_group(p: One)
             if p.back ~= nil then
                 deaf(p.ped, false)
             end
-            call("PED::REMOVE_PED_FROM_GROUP", "h->", p.ped)
+            Team.remove(p.ped)
         end
         p.back = nil
     end
@@ -379,6 +371,7 @@ local function make_ours(c: Crew, ped: string, indoors: boolean): number
     call("PED::SET_PED_CONFIG_FLAG", "h,i32,b->", ped, NO_PANIC, true)
     attribute(ped, LEAVES_CAR, false)
     in_group(ped, crew())
+    feud(true)
     if not indoors then
         call("ENTITY::PLACE_ENTITY_ON_GROUND_PROPERLY", "h,b->b", ped, false)
     end
@@ -1606,6 +1599,7 @@ local function chase_tick(c: Crew, player: string, level: number)
     if track(c, player, level) then
         shoot(c, false)
     end
+    feud(c.chased)
     if c.chased and U.clock >= c.leg_until then
         Line.off("leg")
         Line.set("lose", Text.marked(Text.LOSE_COPS))
@@ -1694,6 +1688,7 @@ local function flight_tick(c: Crew, player: string, at: Point, level: number, dt
     if arrived and not hunted(player, level) and (c.top > 0 or not c.chased) then
         log(string.format("nobody sees them: %d stars, the nearest officer %.0f m", level, c.nearest))
         shoot(c, false)
+        feud(false)
         paid(c)
     end
 end
@@ -1761,7 +1756,7 @@ local function join(c: Crew, p: One, player: string)
 end
 
 local function keep_in(c: Crew, p: One, player: string)
-    local own = drivers_group(player)
+    local own = Team.group(player)
     local ok, his = call("PED::GET_PED_GROUP_INDEX", "h->h", p.ped)
     if not ok or type(his) ~= "string" or own ~= nil and his == own then
         p.asks_at = U.clock + EVERY
@@ -1872,7 +1867,7 @@ local function bail_tick(c: Crew, dt: number)
             continue
         end
         local at = position(p.ped)
-        local fights = c.dragged or at ~= nil and nearest_officer(at) < SHOOTS_AT
+        local fights = enemies and (c.dragged or at ~= nil and nearest_officer(at) < SHOOTS_AT)
         local seated = yes("PED::IS_PED_IN_ANY_VEHICLE", "h,b,b,b->b", p.ped, false, false, false)
         log(string.format("robber %d is %s %.1f s after the driver: %s", p.n, if seated then "let go in the car" else "out", U.clock - c.since, if fights then "at the police" else "runs"))
         if fights then
@@ -2222,7 +2217,7 @@ function M.part(c: Crew)
         bail(c, player, if fallen ~= nil then "the driver is " .. fallen else "the ride is over on the way")
     end
     if c.loose then
-        give_group()
+        Team.give_back()
         return
     end
     shoot(c, false)
@@ -2243,7 +2238,7 @@ function M.part(c: Crew)
         attribute(p.ped, LEAVES_CAR, true)
         Fare.release(p.ped, c.cab, nil, nil, nil, nil, true)
     end
-    give_group()
+    Team.give_back()
     c.people = {}
 end
 
@@ -2291,7 +2286,7 @@ function M.let_all_go()
             pcall(give_back, p)
         end
     end
-    give_group()
+    Team.give_back()
     loose, strays, heat = {}, {}, nil
 end
 

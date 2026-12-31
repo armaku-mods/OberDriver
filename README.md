@@ -2,7 +2,7 @@
 
 # Ober Driver
 
-**v0.8.0.** A ride-hailing job on the phone: start a shift in the Ober Driver app and drive fares in almost any
+**v0.8.1.** A ride-hailing job on the phone: start a shift in the Ober Driver app and drive fares in almost any
 vehicle.
 
 This started as a revival of the old taxi job. A ride-hailing app suits today better, so it became Ober.
@@ -30,9 +30,9 @@ This started as a revival of the old taxi job. A ride-hailing app suits today be
 3. The next offer follows until you end the shift in the app.
 
 Change vehicles between rides or on the way to a fare. With a fare aboard stay near your car: leave it for too
-long or walk too far away and you lose the ride.
+long or walk too far away and you lose the ride. On a rush ride they change vehicles with you while there is time left.
 Keep a fare waiting for too long and they leave. Drive off with only some of your fares aboard and you lose the ride.
-Wrecking the car with a fare in it ends the shift, and so does pulling a fare out.
+Wrecking the car or running out of fuel with a fare in it ends the shift, and so does pulling a fare out.
 
 ## Requirements
 
@@ -52,7 +52,6 @@ Uninstall: delete `scripts/ober_driver.luau`, `scripts/lib/ober_*.luau`, `script
 
 - **One slow frame whenever a save loads.**
 - **On a getaway ride, police who are already nearby can be at the pickup long before you, and sometimes they arrive far too late.**
-- **Police you pass closely can still react to your passengers after you have lost them.**
 
 ## Credits and licenses
 

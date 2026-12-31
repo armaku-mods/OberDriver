@@ -307,27 +307,27 @@ local function length(meters: number): string
     return string.format("%.1f km", meters / 1000)
 end
 
-local function behind(people: number, limit: number?): string
-    return string.format(" (~o~%d~s~%s)", people, if limit ~= nil then " · ~o~" .. M.clock(limit :: number) .. "~s~" else "")
+local function behind(what: string): string
+    return " (~o~" .. what .. "~s~)"
 end
 
 function M.no_seats(people: number): string
-    return M.marked(M.NO_SEATS) .. behind(people)
+    return M.marked(M.NO_SEATS) .. behind(tostring(people))
 end
 
 -- A ride offer on one line, the way it runs, pickup and destination in the colours of their marks on the map. A point
 -- without words (a label not loaded) goes by the game's word for it.
-function M.offer(pickup: Where, pickup_m: number?, dest: Where, ride_m: number, people: number, limit: number?): string
+function M.offer(pickup: Where, pickup_m: number?, dest: Where, ride_m: number, limit: number?): string
     local from = "~o~" .. (name_of(pickup) or M.get(M.PICKUP_WORD)) .. "~s~"
     if pickup_m ~= nil then
         from ..= " " .. length(pickup_m :: number)
     end
-    return (if limit ~= nil then "~BLIP_CLOCK~ " else "~BLIP_AMBIENT_TOGETHER~ ") .. from .. " → ~COLOR_PURPLE~"
-        .. (name_of(dest) or M.get(M.DESTINATION_WORD)) .. "~s~ " .. length(ride_m) .. behind(people, limit)
+    return (if limit ~= nil then "~BLIP_CLOCK~ " else "") .. from .. " → ~COLOR_PURPLE~"
+        .. (name_of(dest) or M.get(M.DESTINATION_WORD)) .. "~s~ " .. length(ride_m) .. (if limit ~= nil then behind(M.clock(limit)) else "")
 end
 
-function M.offer_getaway(pickup: Where, pickup_m: number, people: number): string
-    return string.format("~BLIP_AMBIENT_CASH~ ~o~%s~s~ %s", name_of(pickup) or M.get(M.PICKUP_WORD), length(pickup_m)) .. behind(people)
+function M.offer_getaway(pickup: Where, pickup_m: number): string
+    return string.format("~BLIP_AMBIENT_CASH~ ~o~%s~s~ %s", name_of(pickup) or M.get(M.PICKUP_WORD), length(pickup_m))
 end
 
 local HIDEOUT, CHASE_TEXTS, LOAD_LIMIT = 0x2ABBDC40, 0x4E808B50, 5

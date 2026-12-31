@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.8.1
+
+Changes
+- On a rush ride your fare changes vehicles with you while there is time left.
+- Debloated the ride offers after the last update.
+- Switch to a smaller vehicle on the way to a pickup and fewer fares come along.
+- Running out of fuel with a fare aboard ends the shift, like wrecking the vehicle.
+
+Fixes
+- On a getaway ride, police no longer react to your passengers once you have lost them.
+
 ## 0.8.0
 
 New

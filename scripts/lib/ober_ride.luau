@@ -29,6 +29,7 @@ local Person = require("ober_person")
 local Group = require("ober_group")
 local Stops = require("ober_stops")
 local Getaway = require("ober_getaway")
+local Team = require("ober_team")
 local U = require("ober_util")
 
 local call, log, hud, handle_buffer = U.call, U.log, U.hud, U.handle_buffer
@@ -202,6 +203,13 @@ type Job = {
     approach: boolean?,
     approached: boolean?,
     rush: boolean?,
+    along_at: number?,
+    was_out: boolean?,
+    out_told: number?,
+    member: string?,
+    member_at: number?,
+    up: number?,
+    fuels_until: number?,
     -- several people: the others beside `fare` (ober_group), until when `fare` lets those who go round the cab set out first,
     -- and which of the others the mark is on
     group: Group.Group?,
@@ -278,6 +286,8 @@ local function held(j: Job?): boolean
         return false
     elseif j.crew ~= nil then
         return j.crew.phase ~= "come" and not j.crew.foot
+    elseif j.phase == "along" then
+        return false
     elseif j.phase == "wait" then
         return j.dest ~= nil or (j.begun == true and j.group ~= nil and Group.aboard(j.group))
     end
@@ -406,6 +416,13 @@ local function no_run(j: Job)
     end
 end
 
+local function no_member(j: Job)
+    if j.member ~= nil then
+        Team.remove(j.member :: string)
+        j.member = nil
+    end
+end
+
 -- `who`: the one who was dragged out or left by themselves, when it may be another than `fare`.
 local function end_job(text: string?, failed: boolean?, fled: boolean?, dragged: boolean?, angry: boolean?, own: boolean?, who: string?)
     local j = job
@@ -413,6 +430,10 @@ local function end_job(text: string?, failed: boolean?, fled: boolean?, dragged:
         return
     end
     phone_off(j)
+    no_member(j)
+    if j.along_at ~= nil then
+        Team.give_back()
+    end
     Marks.clear_all()
     Line.off("leg")
     Line.off("stop")
@@ -976,7 +997,7 @@ local function offer(sh: Shift, p: Plan)
         Line.off("search")
         Pick.mark(q)
         log(string.format("offer: getaway ride, pickup %s at %.1f %.1f (%.1f km from the cab)", q.name, q.x, q.y, way / 1000))
-        Offer.start(Text.offer_getaway(q, way, 2), q, nil)
+        Offer.start(Text.offer_getaway(q, way), q, nil)
         if sh.alt == nil and here ~= nil then
             sh.alt = plan_ride(from_cab(sh, here))
         end
@@ -1015,7 +1036,7 @@ local function offer(sh: Shift, p: Plan)
         log("stops: " .. Stops.words(s))
     end
     -- the second mark is the next stop's, not the last one's
-    Offer.start(Text.offer(q, p.pick.length, d, length :: number, people, limit), q,
+    Offer.start(Text.offer(q, p.pick.length, d, length :: number, limit), q,
         if s ~= nil then s.stops[1].place else d)
     if sh.alt == nil and here ~= nil then
         sh.alt = plan_ride(from_cab(sh, here :: Point))
@@ -1445,6 +1466,50 @@ local function waits_again(j: Job, fare: string, fp: Point, why: string)
     log(string.format("%s: the fare stops where they are: %s", why, wait_on(j, fare)))
 end
 
+local function changes(j: Job): boolean
+    if not j.rush or j.dest == nil then
+        return false
+    elseif j.phase == "along" or j.phase == "wait" or j.phase == "board" then
+        return true
+    end
+    return j.phase == "ride" and (Pay.left() or 0) > 0
+end
+
+local GETS_UP, SITS_AGAIN = 0.15, 3
+local function driver_up(j: Job, cab: string, wreck: boolean, dt: number): boolean
+    if wreck then
+        return true
+    elseif Seat.sits or j.phase ~= "ride" and Seat.inside then
+        j.up = 0
+    elseif Cabs.locked(cab) then
+        j.up, j.fuels_until = 0, U.clock + SITS_AGAIN
+    elseif U.clock > (j.fuels_until or 0) then
+        j.up = (j.up or 0) + dt
+    end
+    return (j.up or 0) > GETS_UP
+end
+
+local function go_along(j: Job, fare: string, why: string)
+    log(why .. ": the guest goes along")
+    if j.phase ~= "ride" then
+        Marks.target(Marks.STYLE_PLACE, j.dest :: Place, nil, Marks.NAME_DEST)
+    end
+    j.phase, j.along_at, j.was_out, j.out_told, j.up = "along", U.clock, false, nil, 0
+    j.around, j.approach, j.approached, j.round, j.no_way, j.no_way_rolled = nil, false, nil, nil, nil, nil
+    j.across, j.behind, j.hold_until, j.locked, j.held_at, j.left, j.still = nil, nil, nil, nil, nil, nil, 0
+    j.walking, j.hailed, j.loose, j.loose_at, j.carless, j.stood = false, true, nil, nil, 0, 0
+    phone_off(j)
+    no_run(j)
+    Board.forget(fare)
+    Bench.forget(fare)
+    Walk.forget(fare)
+    Fare.back(fare)
+    j.walk_planned = nil
+    call("PED::SET_BLOCKING_OF_NON_TEMPORARY_EVENTS", "h,b->", fare, true)
+    call("PED::SET_PED_CAN_RAGDOLL", "h,b->", fare, true)
+    Line.off("stop")
+end
+
 local function fare_state(fare: string, cab: string): string
     local function b(name: string, sig: string, ...: any): string
         local ok, v = call(name, sig, ...)
@@ -1626,8 +1691,118 @@ local function still_in(j: Job): boolean
     return #list > 0
 end
 
+local function arrive(j: Job, fare: string, cab: string, dest: Place, on_foot: boolean?)
+    local s = j.stops
+    local route_m = j.route_m or distance(j.pickup, dest)
+    local fare_price, tip, each, own
+    if s ~= nil then
+        local stop, n = Stops.now(s), people_of(j)
+        fare_price, each, own = Pay.stop(cab, stop.m, stop.gone, n, s.made + 1, #s.stops, nil)
+        tip = each * n
+    else
+        fare_price, tip = Pay.finish(cab, route_m)
+        each, own = tip, fare_price
+    end
+    Rush.stop()
+    local rolled = j.rolled or 0
+    if rolled >= 10 then
+        pace_m += route_m
+        pace_s += rolled
+        log(string.format("pace: %.1f km in %.0f s of driving, %.1f m/s; the session's %.1f m/s", route_m / 1000, rolled,
+            route_m / rolled, pace()))
+    end
+    goodbye(Group.someone(j.group, fare), each, own)
+    local driven, aboard = j.driven or 0, j.aboard or 0
+    Stats.add(route_m, fare_price + tip, Text.area_label(dest), driven, aboard)
+    log(string.format("with the fare aboard: %.2f km driven in %.0f s, %.1f m/s; the save's %.1f m/s", driven / 1000, aboard,
+        if aboard > 0 then driven / aboard else 0, Stats.speed() or 0))
+    local _, in_cash, shown = Pay.credit(fare_price + tip)
+    local yard = dest.yard
+    local goal = if dest.home and dest.door == nil then (if yard ~= nil then yard.back else nil) else dest.front
+    if j.group ~= nil then
+        Group.gets_out(j.group, fare, goal, dest.traffic)
+    elseif not on_foot then
+        Exit.start(fare, cab, goal, dest.traffic)
+    end
+    Line.off("leg")
+    Line.note(Text.get(Text.TRIP_COMPLETE))
+    survey_doors("drop-off", dest)
+    j.home_after = own_house(dest)
+    if dest.home and dest.door == nil then
+        j.yard_after = dest.yard
+        log(if dest.yard ~= nil then string.format("no door at this house: %d spots on the lot, back %.1f %.1f",
+            #(dest.yard :: Pick.Yard).spots, (dest.yard :: Pick.Yard).back.x, (dest.yard :: Pick.Yard).back.y)
+            else "no door at this house")
+    else
+        j.door_after = dest.front
+        j.no_way_after = dest.no_way_in
+    end
+    if not shown then
+        hud(11, Text.income(fare_price, tip, in_cash), PAID_SECONDS)
+    end
+    Marks.clear()
+    j.phase = "leave"
+    j.timer = 0
+    if on_foot then
+        end_job(nil)
+    end
+end
+
+local ROLLS, BAILS, OUT_AGAIN, MEMBER_EVERY = 2, 8, 3, 1
+local function along_tick(j: Job, fare: string, cab: string, sits: boolean, at: Point)
+    local player, fp, dest = H.player_ped(), position(fare), j.dest :: Place
+    if player == nil or fp == nil then
+        return
+    end
+    local car = H.current_vehicle(fare)
+    if car ~= nil and not U.yes("PED::IS_PED_IN_VEHICLE", "h,h,b,b,b->b", fare, car, false, false, false) then
+        car = nil
+    end
+    j.was_out = j.was_out or car == nil
+    Board.stop_line(sits and car ~= cab, speed(cab))
+    if sits and Board.on_seat(fare, cab) and (j.was_out or U.yes("PED::IS_PED_SITTING_IN_VEHICLE", "h,h->b", fare, cab)) then
+        Person.keep_seated(fare)
+        j.seats, j.seat, j.side = rear_seats(cab, fare)
+        j.phase, j.timer, j.closest, j.stuck, j.beside, j.on_seat = "board", 0, math.huge, 0, 0, 0
+    elseif distance(fp, at) > Team.RANGE then
+        log(string.format("the guest is left behind, %.0f m off: the ride is off", distance(fp, at)))
+        end_job(Text.get(Text.TRIP_CANCELED), true)
+    elseif car ~= nil then
+        local drivers = if Seat.inside then cab elseif Seat.out > 0 then H.current_vehicle(player) else nil
+        local okw, wheel = call("VEHICLE::GET_PED_IN_VEHICLE_SEAT", "h,i32->h", car, -1)
+        if (car ~= drivers or okw and wheel == fare) and (speed(car) < ROLLS or U.clock - (j.along_at :: number) > BAILS)
+            and U.clock - (j.out_told or -math.huge) > OUT_AGAIN then
+            j.out_told = U.clock
+            no_member(j)
+            call("TASK::TASK_LEAVE_VEHICLE", "h,h,i32,u64,u64,u64,i32->", fare, car, 0, 0, 0, 0, 0)
+        end
+    elseif not Seat.inside and distance(at, dest) < ARRIVE_RANGE and distance(fp, dest) < ARRIVE_RANGE then
+        log("at the destination on foot")
+        arrive(j, fare, cab, dest, true)
+    elseif sits and speed(cab) < Board.GETS_IN and distance(position(cab) or at, fp) < BOARD_RANGE then
+        no_member(j)
+        call("TASK::CLEAR_PED_TASKS", "h,b->", fare, false)
+        j.phase, j.noticed, j.still = "wait", true, 0
+    elseif U.clock >= (j.member_at or 0) then
+        j.member_at = U.clock + MEMBER_EVERY
+        local own = Team.group(player) or Team.make(player)
+        if own ~= nil and not Team.has(fare, own) then
+            log(string.format("the guest %s, %.0f m from the driver", if j.member == nil then "is out and with the driver" else "is put back into the driver's group", distance(fp, at)))
+            if j.member == nil then
+                call("TASK::CLEAR_PED_TASKS", "h,b->", fare, false)
+            end
+            Team.add(fare, own)
+            j.member = fare
+        end
+    end
+end
+
 local function guests(j: Job): number
     return if j.crew ~= nil then Getaway.people(j.crew) elseif j.group ~= nil then j.group.n else 1
+end
+
+local function needs(j: Job): number
+    return if j.crew == nil and j.group ~= nil then #j.group.mates + 1 else guests(j)
 end
 
 local function has_car(j: Job, sits: boolean, dt: number): boolean
@@ -1638,16 +1813,16 @@ local function has_car(j: Job, sits: boolean, dt: number): boolean
             short = not Getaway.seats(j.crew)
         else
             local free, g = #Cabs.free_seats(j.cab, nil), j.group
-            if g ~= nil and free > 0 and not j.another then
+            if g ~= nil and free > 0 then
                 Group.fits(g, free)
             end
-            short = free < (if g ~= nil and j.another then g.n else 1)
+            short = free < (if j.another then needs(j) else 1) and not (j.phase == "along" and Board.on_seat(j.fare :: string, j.cab))
         end
         if short ~= (j.short ~= nil) then
             log(if short then "too few seats are free for the ride" else "the car has seats enough for the ride")
             log((select(2, Cabs.describe(j.cab))))
         end
-        j.short = if short then guests(j) else nil
+        j.short = if short then needs(j) else nil
         j.another = j.another and short
     end
     if sits and j.short ~= nil then
@@ -1669,7 +1844,10 @@ local function step(j: Job, dt: number)
     j.timer += dt
     local cab = j.cab
     local free, wreck = not held(j), lost(cab)
-    if wreck ~= nil and not free and (j.crew == nil or j.crew.paid) then
+    if wreck == nil and j.phase == "ride" and not changes(j) and Cabs.dry(cab) then
+        wreck = "out of petrol"
+    end
+    if wreck ~= nil and not free and (j.crew == nil or j.crew.paid) and not changes(j) then
         local fare = j.fare
         local fp = if fare ~= nil then position(fare :: string) else nil
         if j.phase == "board" and j.dest == nil and j.held_at == nil and fp ~= nil and (j.group == nil or not Group.aboard(j.group)) then
@@ -1763,7 +1941,7 @@ local function step(j: Job, dt: number)
             end
             return
         end
-        if j.phase == "wait" or j.phase == "board" then
+        if (j.phase == "wait" or j.phase == "board") and not changes(j) then
             j.danger_t = (j.danger_t or 0) + dt
             if (j.danger_t :: number) >= Fare.DANGER_EVERY then
                 j.danger_t = 0
@@ -1795,7 +1973,11 @@ local function step(j: Job, dt: number)
             end
         end
     end
-    local at = position(if j.phase == "pickup" and not Seat.inside and ped ~= nil then ped else cab)
+    if j.phase ~= "along" and changes(j) and driver_up(j, cab, wreck ~= nil, dt) then
+        go_along(j, j.fare :: string, if wreck ~= nil then "the car is " .. wreck else "the driver is out of the car")
+        in_cab = false
+    end
+    local at = position(if ped ~= nil and (j.phase == "along" or j.phase == "pickup" and not Seat.inside) then ped else cab)
     if at == nil then
         return
     end
@@ -1863,10 +2045,18 @@ local function step(j: Job, dt: number)
         return
     end
 
+    if j.phase == "along" then
+        along_tick(j, j.fare :: string, cab, in_cab, at)
+        return
+    end
+
     if j.phase == "wait" then
         local fare = j.fare :: string
         local fp = position(fare)
         if fp == nil then
+            return
+        elseif changes(j) and distance(at, fp) > BOARD_RANGE then
+            go_along(j, fare, "the car is off without them")
             return
         end
         if j.walking then
@@ -2012,6 +2202,7 @@ local function step(j: Job, dt: number)
             end
             Marks.clear()
             no_run(j)
+            no_member(j)
             log(string.format("fare seated in seat %s after %.1f s (on it after %.1f s)", table.concat(seats, ","), j.timer,
                 j.held_at or j.timer))
             Spot.release()
@@ -2385,56 +2576,7 @@ local function step(j: Job, dt: number)
                 stop_on_the_way(j, s :: Stops.Chain, dest)
                 return
             end
-            local route_m = j.route_m or distance(j.pickup, dest)
-            local fare_price, tip, each, own
-            if s ~= nil then
-                local stop, n = Stops.now(s), people_of(j)
-                fare_price, each, own = Pay.stop(cab, stop.m, stop.gone, n, s.made + 1, #s.stops, nil)
-                tip = each * n
-            else
-                fare_price, tip = Pay.finish(cab, route_m)
-                each, own = tip, fare_price
-            end
-            Rush.stop()
-            local rolled = j.rolled or 0
-            if rolled >= 10 then
-                pace_m += route_m
-                pace_s += rolled
-                log(string.format("pace: %.1f km in %.0f s of driving, %.1f m/s; the session's %.1f m/s", route_m / 1000, rolled,
-                    route_m / rolled, pace()))
-            end
-            goodbye(Group.someone(j.group, fare), each, own)
-            local driven, aboard = j.driven or 0, j.aboard or 0
-            Stats.add(route_m, fare_price + tip, Text.area_label(dest), driven, aboard)
-            log(string.format("with the fare aboard: %.2f km driven in %.0f s, %.1f m/s; the save's %.1f m/s", driven / 1000, aboard,
-                if aboard > 0 then driven / aboard else 0, Stats.speed() or 0))
-            local _, in_cash, shown = Pay.credit(fare_price + tip)
-            local yard = dest.yard
-            local goal = if dest.home and dest.door == nil then (if yard ~= nil then yard.back else nil) else dest.front
-            if j.group ~= nil then
-                Group.gets_out(j.group, fare, goal, dest.traffic)
-            else
-                Exit.start(fare, cab, goal, dest.traffic)
-            end
-            Line.off("leg")
-            Line.note(Text.get(Text.TRIP_COMPLETE))
-            survey_doors("drop-off", dest)
-            j.home_after = own_house(dest)
-            if dest.home and dest.door == nil then
-                j.yard_after = dest.yard
-                log(if dest.yard ~= nil then string.format("no door at this house: %d spots on the lot, back %.1f %.1f",
-                    #(dest.yard :: Pick.Yard).spots, (dest.yard :: Pick.Yard).back.x, (dest.yard :: Pick.Yard).back.y)
-                    else "no door at this house")
-            else
-                j.door_after = dest.front
-                j.no_way_after = dest.no_way_in
-            end
-            if not shown then
-                hud(11, Text.income(fare_price, tip, in_cash), PAID_SECONDS)
-            end
-            Marks.clear()
-            j.phase = "leave"
-            j.timer = 0
+            arrive(j, fare, cab, dest)
         end
         return
     end
@@ -2538,7 +2680,7 @@ end
 
 function M.near_fare(): number?
     local j, ped = job, H.player_ped()
-    if j == nil or j.fare == nil or ped == nil or held(j) then
+    if j == nil or j.fare == nil or ped == nil or held(j) or j.phase == "along" then
         return nil
     end
     local at, fp = position(ped), position(j.fare :: string)
